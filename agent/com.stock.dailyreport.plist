@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.stock.dailyreport</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/kms/Documents/claude/stock-tracker/agent/.venv/bin/python</string>
+        <string>/Users/kms/Documents/claude/stock-tracker/agent/daily_report.py</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/kms/Documents/claude/stock-tracker/agent</string>
+
+    <!-- 매일 오전 8시 30분 (한국장 개장 1시간 전 / 미국장 종료 후) -->
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>8</integer>
+        <key>Minute</key>
+        <integer>30</integer>
+    </dict>
+
+    <!-- 실패해도 재시작 안 함 (다음날 자동 재실행) -->
+    <key>RunAtLoad</key>
+    <false/>
+
+    <!-- 로그 -->
+    <key>StandardOutPath</key>
+    <string>/tmp/stock-dailyreport.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/stock-dailyreport.err</string>
+
+    <!-- PATH 등 환경변수 -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <key>HOME</key>
+        <string>/Users/kms</string>
+    </dict>
+</dict>
+</plist>

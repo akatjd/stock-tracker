@@ -15,6 +15,9 @@ ENV/
 # npm
 package-lock.json
 
+# 자동 생성 리포트
+agent/reports/
+
 # Node
 node_modules/
 dist/
