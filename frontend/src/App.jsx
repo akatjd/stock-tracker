@@ -1073,7 +1073,7 @@ function App() {
           </div>
         )}
 
-        <div className="scanner-content" style={{display: activeTab === 'scanner' ? 'block' : 'none'}}>
+        <div className="scanner-content" style={activeTab === 'scanner' ? {} : {height: 0, overflow: 'hidden', pointerEvents: 'none'}}>
         <div className="controls">
           <div className="control-group">
             <label>시장 선택</label>
