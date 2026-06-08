@@ -131,8 +131,30 @@ async def chat_claude_stream(message: str, model: str = "sonnet"):
         return StreamingResponse(err(), media_type="text/event-stream")
 
     async def generate():
-        async for evt in _claude_stream_chat(message, model=model):
-            yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
+        # 도구 실행 중 5초 이상 무신호 시 heartbeat — 프록시/브라우저 idle 끊김 방지
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def producer():
+            try:
+                async for evt in _claude_stream_chat(message, model=model):
+                    await queue.put(evt)
+            finally:
+                await queue.put(None)  # sentinel
+
+        task = asyncio.create_task(producer())
+        try:
+            while True:
+                try:
+                    evt = await asyncio.wait_for(queue.get(), timeout=5.0)
+                except asyncio.TimeoutError:
+                    yield f"data: {json.dumps({'type': 'heartbeat'})}\n\n"
+                    continue
+                if evt is None:
+                    break
+                yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
+        finally:
+            if not task.done():
+                task.cancel()
 
     return StreamingResponse(
         generate(),

@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 
 import requests
+import subprocess
 from claude_agent_sdk import (
     ClaudeSDKClient,
     AssistantMessage,
@@ -42,7 +43,7 @@ if ENV_PATH.exists():
 REPORT_DIR = Path(__file__).parent / "reports"
 REPORT_DIR.mkdir(exist_ok=True)
 
-REPORT_PROMPT = """오늘의 시장 리포트를 작성해줘.
+REPORT_PROMPT = """오늘의 시장 리포트를 작성해줘. 출력은 텔레그램 메시지로 전송되므로 텔레그램 친화 형식으로 작성해라.
 
 [작업 순서]
 1. KOSPI 과매도 종목 스캔 (limit=30) → RSI 35 이하 상위 3개 추출
@@ -52,29 +53,82 @@ REPORT_PROMPT = """오늘의 시장 리포트를 작성해줘.
    - 최신 뉴스 2개 조회
 4. 종합 판단: 펀더멘털 양호 + 악재 없으면 "관심", 둘 다 충족 + RSI 30 이하면 "매수후보"
 
-[리포트 형식 — 마크다운으로]
-## 📊 일일 시장 리포트 ({날짜})
+[텔레그램 형식 규칙 — 매우 중요]
+- 표(table) 절대 사용 금지 (텔레그램에서 깨짐)
+- 마크다운 헤더(#, ##) 사용 금지
+- *별표* 로 굵게 강조 가능 (1개씩만)
+- 섹션 구분은 ━━━━━━━━━━━━ 로
+- 종목 한 개당 4~5줄 블록 형식 (모바일 가독성)
+- 이모지 적극 활용
+- 줄 길이 짧게 (모바일 한 줄에 다 들어오게)
 
-### 🇰🇷 KOSPI 과매도 후보
-| 종목 | RSI | PER | ROE | 등급 | 코멘트 |
-|------|-----|-----|-----|------|--------|
+[정확히 이 형식으로 출력]
 
-### 🇺🇸 NASDAQ 과매도 후보
-(같은 표 형식)
+📊 *일일 시장 리포트*
+2026-05-14 (수)
 
-### 💡 오늘의 추천
-- 매수후보: ...
-- 관심: ...
-- 회피: (악재 뉴스 있는 종목)
+🌡️ 시장 온도: 과매도 / 중립 / 과매수 중 하나
+주요 지수 RSI 한 줄 코멘트
 
-### 📰 주요 뉴스 요약
-(각 추천 종목의 핵심 뉴스 1줄 요약)
+━━━━━━━━━━━━━━━━━━
 
-반드시 도구를 호출해서 실제 수치를 인용해라. 추측 금지."""
+🇰🇷 *KOSPI 과매도 후보*
+
+🔸 *카카오* (035720)
+💰 42,950원 (-1.38%)
+📉 RSI 30.4 | PER 24.6 | ROE 3.6%
+⚠️ 관심
+💬 자회사 美상장 모멘텀 존재
+
+🔸 *셀트리온* (068270)
+💰 190,500원 (-1.45%)
+📉 RSI 39.6 | PER 25.7 | ROE 5.9%
+👀 관심
+💬 영업이익률 35% 우수
+
+(이런 식으로 3개)
+
+━━━━━━━━━━━━━━━━━━
+
+🇺🇸 *NASDAQ 과매도 후보*
+
+🔸 *Netflix* (NFLX)
+💰 $87.66 (+2.59%)
+📉 RSI 38.0 | PER 28.3 | ROE 48.5%
+🌟 관심+
+💬 ROE 48.5% 탁월
+
+(같은 형식으로 3개)
+
+━━━━━━━━━━━━━━━━━━
+
+💡 *오늘의 추천*
+
+🚨 매수후보: 없음 또는 종목명
+👀 관심 (KR): 카카오, NAVER
+🌟 관심 (US): PYPL, META, NFLX
+🚫 회피: 없음 또는 종목명 (사유)
+
+━━━━━━━━━━━━━━━━━━
+
+📰 *핵심 뉴스*
+
+• 카카오: 카카오모빌리티 美상장 추진
+• NAVER: 우버-배민 컨소시엄 검토
+• NFLX: 콘텐츠 경제효과 $3,250억 발표
+(추천 종목 위주, 1줄씩 5~6개)
+
+━━━━━━━━━━━━━━━━━━
+
+📌 *종합 시각*
+2~3줄로 오늘 핵심 메시지 정리
+
+반드시 도구를 호출해서 실제 수치를 인용해라. 추측 금지.
+표(|---|---|) 절대 쓰지 말 것. 줄 단위 블록 형식 엄수."""
 
 
 async def generate_report(dry_run: bool = False) -> str:
-    """Claude Agent SDK로 리포트 생성. 전체 텍스트 반환."""
+    """Claude Agent SDK로 리포트 생성. 도구 호출 없는 메시지(최종 답변)만 수집."""
     options = build_options(model="sonnet")
     chunks = []
     tool_calls = []
@@ -86,52 +140,91 @@ async def generate_report(dry_run: bool = False) -> str:
             await client.query(REPORT_PROMPT)
 
         async for msg in client.receive_response():
-            if isinstance(msg, AssistantMessage):
-                for block in msg.content:
-                    if isinstance(block, TextBlock):
+            if not isinstance(msg, AssistantMessage):
+                continue
+
+            # 이 메시지에 도구 호출이 포함됐는지 확인
+            has_tool_use = any(
+                hasattr(b, "name") and hasattr(b, "input") for b in msg.content
+            )
+
+            for block in msg.content:
+                if isinstance(block, TextBlock):
+                    # 도구와 함께 온 텍스트는 Claude의 "thinking" — 버림
+                    # 도구 없는 메시지의 텍스트만 최종 답변으로 수집
+                    if not has_tool_use:
                         chunks.append(block.text)
-                    elif hasattr(block, "name") and hasattr(block, "input"):
-                        tool_name = getattr(block, "name", "?")
-                        tool_calls.append(tool_name)
-                        print(f"  🔧 도구 호출: {tool_name}", flush=True)
+                elif hasattr(block, "name") and hasattr(block, "input"):
+                    tool_name = getattr(block, "name", "?")
+                    tool_calls.append(tool_name)
+                    print(f"  🔧 도구 호출: {tool_name}", flush=True)
 
-    return "".join(chunks), tool_calls
+    full_text = "".join(chunks)
 
+    # 리포트 본문(📊) 이전의 진행 narration 제거
+    marker_idx = full_text.find("📊")
+    if marker_idx > 0:
+        full_text = full_text[marker_idx:]
 
-def send_telegram(text: str, token: str, chat_id: str) -> bool:
-    """텔레그램 메시지 전송. 4096자 초과 시 분할."""
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-
-    # 4000자 단위 분할 (마크다운 안전 마진)
-    chunks = []
-    while text:
-        if len(text) <= 4000:
-            chunks.append(text)
+    # 본문 뒤의 코드블록/구분선 잔재 정리
+    full_text = full_text.strip()
+    # "---" 단독 줄 이후 제거 (Claude가 추가한 작성근거/표 등)
+    for sep in ["\n---\n", "\n---"]:
+        idx = full_text.find(sep)
+        if idx > 0:
+            full_text = full_text[:idx].rstrip()
             break
-        # 줄 단위로 자르되 4000 넘지 않게
-        cut = text.rfind("\n", 0, 4000)
-        if cut == -1:
-            cut = 4000
-        chunks.append(text[:cut])
-        text = text[cut:].lstrip()
 
-    for i, chunk in enumerate(chunks):
-        prefix = f"[{i+1}/{len(chunks)}] " if len(chunks) > 1 else ""
+    return full_text, tool_calls
+
+
+def _send_chunks(text: str, token: str, chat_id: str) -> bool:
+    """단일 대상에 ━ 구분선 단위로 분할 전송."""
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    sections, current = [], []
+    for line in text.split("\n"):
+        if "━━━" in line and current:
+            sections.append("\n".join(current).strip())
+            current = []
+        else:
+            current.append(line)
+    if current:
+        sections.append("\n".join(current).strip())
+
+    chunks, buf = [], ""
+    for s in sections:
+        if len(buf) + len(s) + 2 <= 4000:
+            buf = f"{buf}\n\n{s}".strip()
+        else:
+            if buf:
+                chunks.append(buf)
+            buf = s
+    if buf:
+        chunks.append(buf)
+
+    for chunk in chunks:
         r = requests.post(url, data={
             "chat_id": chat_id,
-            "text": prefix + chunk,
+            "text": chunk,
             "parse_mode": "Markdown",
+            "disable_web_page_preview": "true",
         })
         if not r.ok:
-            # Markdown 파싱 실패 시 plain text로 재전송
             r = requests.post(url, data={
                 "chat_id": chat_id,
-                "text": prefix + chunk,
+                "text": chunk,
+                "disable_web_page_preview": "true",
             })
             if not r.ok:
                 print(f"❌ 텔레그램 전송 실패: {r.text}", file=sys.stderr)
                 return False
     return True
+
+
+def send_telegram(text: str, token: str, chat_id: str) -> bool:
+    """콤마 구분 chat_id 지원 — 모든 대상에 전송."""
+    ids = [c.strip() for c in chat_id.split(",") if c.strip()]
+    return all(_send_chunks(text, token, cid) for cid in ids)
 
 
 def save_report(text: str) -> Path:
@@ -191,6 +284,40 @@ async def main():
     else:
         print("❌ 전송 실패", file=sys.stderr)
         sys.exit(1)
+
+    # 채널 브리핑 (MONITOR_CHANNELS 설정된 경우에만)
+    channels_raw = os.environ.get("MONITOR_CHANNELS", "").strip()
+    if channels_raw:
+        venv_python = Path(__file__).parent / ".venv/bin/python"
+
+        print("\n📡 채널 브리핑 시작...")
+        channel_script = Path(__file__).parent / "channel_report.py"
+        result = subprocess.run(
+            [str(venv_python), str(channel_script)],
+            cwd=str(Path(__file__).parent),
+        )
+        if result.returncode != 0:
+            print("⚠️  채널 브리핑 전송 실패", file=sys.stderr)
+
+        print("\n🌅 모닝 브리핑 시작...")
+        morning_script = Path(__file__).parent / "morning_briefing.py"
+        result = subprocess.run(
+            [str(venv_python), str(morning_script)],
+            cwd=str(Path(__file__).parent),
+        )
+        if result.returncode != 0:
+            print("⚠️  모닝 브리핑 전송 실패", file=sys.stderr)
+
+        # 경제 캘린더 — 월요일에만
+        if datetime.now().weekday() == 0:
+            print("\n📅 경제 캘린더 시작...")
+            calendar_script = Path(__file__).parent / "economic_calendar.py"
+            result = subprocess.run(
+                [str(venv_python), str(calendar_script)],
+                cwd=str(Path(__file__).parent),
+            )
+            if result.returncode != 0:
+                print("⚠️  경제 캘린더 전송 실패", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,28 @@
+[
+  {
+    "symbol": "005930",
+    "market": "KOSPI",
+    "name": "삼성전자",
+    "rsi_low": 35,
+    "rsi_high": 75
+  },
+  {
+    "symbol": "035720",
+    "market": "KOSPI",
+    "name": "카카오",
+    "rsi_low": 32
+  },
+  {
+    "symbol": "AAPL",
+    "market": "NASDAQ",
+    "name": "Apple",
+    "rsi_low": 35,
+    "rsi_high": 75
+  },
+  {
+    "symbol": "NVDA",
+    "market": "NASDAQ",
+    "name": "NVIDIA",
+    "rsi_high": 80
+  }
+]

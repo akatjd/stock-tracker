@@ -119,6 +119,9 @@ function App() {
   // 기업 개요 펼침 상태
   const [overviewExpanded, setOverviewExpanded] = useState(false)
 
+  // 수급 동향 (한국 주식 전용)
+  const [investorData, setInvestorData] = useState(null)
+
   // 채팅 전송
   const sendChat = async () => {
     const msg = chatInput.trim()
@@ -348,6 +351,20 @@ function App() {
       setStockDetail({ error: '상세 정보를 불러오는데 실패했습니다.' })
     } finally {
       setIsLoadingDetail(false)
+    }
+
+    // 한국 주식이면 수급 동향도 병렬 조회
+    setInvestorData(null)
+    if (['KOSPI', 'KOSDAQ'].includes(stock.market)) {
+      try {
+        const r = await fetch(
+          `http://localhost:8001/api/v1/stock/${encodeURIComponent(stock.symbol)}/investor?market=${stock.market}`
+        )
+        const d = await r.json()
+        if (d.available) setInvestorData(d)
+      } catch (err) {
+        // 수급 데이터 실패는 silent
+      }
     }
   }
 
@@ -1482,6 +1499,89 @@ function App() {
                       ) : (
                         <p style={{ margin: 0, color: '#888', fontSize: '12px' }}>기업 설명 데이터가 없습니다.</p>
                       )}
+                    </div>
+                  )}
+
+                  {/* 수급 동향 (한국 주식만) */}
+                  {investorData?.available && (
+                    <div style={{
+                      margin: '12px 0',
+                      padding: '12px 14px',
+                      background: '#1a1d24',
+                      border: '1px solid #2a2e39',
+                      borderRadius: '6px',
+                      fontSize: '13px',
+                    }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
+                        <strong style={{ color: '#eee' }}>📊 수급 동향</strong>
+                        {investorData.summary.foreign_streak !== 0 && (
+                          <span style={{
+                            padding: '2px 8px', borderRadius: '10px', fontSize: '11px',
+                            background: investorData.summary.foreign_streak > 0 ? '#d9362233' : '#2962ff33',
+                            color: investorData.summary.foreign_streak > 0 ? '#ff6b6b' : '#5b8def',
+                          }}>
+                            외국인 {Math.abs(investorData.summary.foreign_streak)}일 연속 {investorData.summary.foreign_streak > 0 ? '순매수 🔥' : '순매도'}
+                          </span>
+                        )}
+                        <span style={{ marginLeft: 'auto', color: '#aaa', fontSize: '12px' }}>
+                          외국인 보유율 <strong style={{ color: '#eee' }}>{investorData.summary.foreign_ratio_latest?.toFixed(2)}%</strong>
+                        </span>
+                      </div>
+
+                      {/* 5일/20일 누적 순매수 */}
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginBottom: '10px' }}>
+                        {[
+                          { label: '외국인 5일 누적', val: investorData.summary.foreign_5d },
+                          { label: '외국인 20일 누적', val: investorData.summary.foreign_20d },
+                          { label: '기관 5일 누적', val: investorData.summary.institution_5d },
+                          { label: '기관 20일 누적', val: investorData.summary.institution_20d },
+                        ].map((it, idx) => (
+                          <div key={idx} style={{
+                            padding: '6px 10px',
+                            background: '#0f1116',
+                            borderRadius: '4px',
+                            borderLeft: `3px solid ${it.val > 0 ? '#ff6b6b' : it.val < 0 ? '#5b8def' : '#444'}`,
+                          }}>
+                            <div style={{ color: '#888', fontSize: '11px' }}>{it.label}</div>
+                            <div style={{
+                              color: it.val > 0 ? '#ff6b6b' : it.val < 0 ? '#5b8def' : '#aaa',
+                              fontSize: '13px', fontWeight: 600,
+                            }}>
+                              {it.val >= 0 ? '+' : ''}{(it.val / 10000).toFixed(1)}만주
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* 일별 막대 미니차트 (최근 20일) */}
+                      <div style={{ display: 'flex', alignItems: 'flex-end', gap: '2px', height: '50px', marginTop: '8px' }}>
+                        {(() => {
+                          const days = [...investorData.daily].reverse()  // 오래된 순
+                          const maxAbs = Math.max(...days.map(d => Math.abs(d.foreign_net || 0)), 1)
+                          return days.map((d, i) => {
+                            const v = d.foreign_net || 0
+                            const heightPct = (Math.abs(v) / maxAbs) * 100
+                            return (
+                              <div key={i} style={{ flex: 1, height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'center' }} title={`${d.date} 외국인 ${v >= 0 ? '+' : ''}${(v/10000).toFixed(1)}만주`}>
+                                <div style={{
+                                  height: v >= 0 ? `${heightPct/2}%` : '0',
+                                  background: '#ff6b6b',
+                                  marginTop: 'auto',
+                                }} />
+                                <div style={{ height: '1px', background: '#444' }} />
+                                <div style={{
+                                  height: v < 0 ? `${heightPct/2}%` : '0',
+                                  background: '#5b8def',
+                                }} />
+                              </div>
+                            )
+                          })
+                        })()}
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#666', marginTop: '4px' }}>
+                        <span>외국인 일별 순매수 (최근 20일)</span>
+                        <span><span style={{ color: '#ff6b6b' }}>■</span> 매수 / <span style={{ color: '#5b8def' }}>■</span> 매도</span>
+                      </div>
                     </div>
                   )}
 

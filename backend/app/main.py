@@ -552,6 +552,31 @@ async def run_backtest(
     return result
 
 
+@app.get("/api/v1/stock/{symbol}/investor")
+async def get_investor_trading(
+    symbol: str,
+    market: str = Query(..., description="시장 (KOSPI, KOSDAQ만 지원)")
+):
+    """
+    외국인/기관 매매동향 조회 (한국 주식 전용)
+
+    네이버 금융 frgn.naver 크롤링.
+    Returns:
+        - daily: 일별 외국인/기관 순매수 (주식 수)
+        - summary: 5/20일 누적, 외국인 연속 순매수일, 외국인 보유율
+    """
+    if market.upper() not in ("KOSPI", "KOSDAQ"):
+        return {"available": False, "message": "한국 주식만 지원합니다"}
+
+    loop = asyncio.get_event_loop()
+    with ThreadPoolExecutor() as executor:
+        result = await loop.run_in_executor(
+            executor,
+            lambda: stock_service.get_naver_investor_trading(symbol)
+        )
+    return result
+
+
 @app.get("/api/v1/stock/{symbol}/rsi")
 async def get_stock_rsi(
     symbol: str,

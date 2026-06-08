@@ -200,6 +200,121 @@ class StockDataService:
 
         return self._exchange_rate_cache or 1350.0  # 실패 시 기본값
 
+    def get_naver_investor_trading(self, code: str) -> Dict:
+        """네이버 금융 외국인/기관 매매동향 크롤링 (한국 주식 전용)
+
+        반환:
+          daily: 일별 데이터 [{date, close, foreign_net, institution_net, foreign_ratio}, ...]
+          summary: {foreign_5d, foreign_20d, institution_5d, institution_20d,
+                    foreign_streak, foreign_ratio_latest}
+        """
+        url = "https://finance.naver.com/item/frgn.naver"
+        params = {"code": code}
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                          "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Referer": "https://finance.naver.com/",
+        }
+
+        def _to_int(s: str) -> Optional[int]:
+            try:
+                return int(s.replace(",", "").replace("+", ""))
+            except (ValueError, AttributeError):
+                return None
+
+        def _to_float(s: str) -> Optional[float]:
+            try:
+                return float(s.replace("%", "").replace(",", ""))
+            except (ValueError, AttributeError):
+                return None
+
+        try:
+            r = requests.get(url, params=params, headers=headers, timeout=10)
+            r.encoding = "euc-kr"
+            soup = BeautifulSoup(r.text, "lxml")
+
+            tables = soup.select("table.type2")
+            if len(tables) < 2:
+                return {"available": False, "message": "수급 데이터를 찾을 수 없음"}
+
+            data_table = tables[1]
+            daily = []
+            for tr in data_table.select("tr"):
+                tds = tr.select("td")
+                if len(tds) < 9:
+                    continue
+                cells = [td.get_text(strip=True) for td in tds]
+                if not cells[0] or not cells[0][0].isdigit():
+                    continue
+                date_str = cells[0]
+                close = _to_int(cells[1])
+                foreign_net = _to_int(cells[6])
+                inst_net = _to_int(cells[5])
+                foreign_ratio = _to_float(cells[8])
+                daily.append({
+                    "date": date_str,
+                    "close": close,
+                    "foreign_net": foreign_net,
+                    "institution_net": inst_net,
+                    "foreign_ratio": foreign_ratio,
+                })
+
+            if not daily:
+                return {"available": False, "message": "데이터 없음"}
+
+            # 최신순으로 옴 — 5/20일 누적 순매수 합계
+            def _sum(field: str, n: int) -> int:
+                return sum((d[field] or 0) for d in daily[:n])
+
+            # 외국인 연속 순매수/순매도 일수 (+이면 양수 연속, -이면 음수 연속)
+            foreign_streak = 0
+            for d in daily:
+                v = d["foreign_net"] or 0
+                if foreign_streak == 0:
+                    foreign_streak = 1 if v > 0 else (-1 if v < 0 else 0)
+                elif (foreign_streak > 0 and v > 0) or (foreign_streak < 0 and v < 0):
+                    foreign_streak += 1 if foreign_streak > 0 else -1
+                else:
+                    break
+
+            return {
+                "available": True,
+                "daily": daily[:20],  # 최근 20영업일
+                "summary": {
+                    "foreign_5d": _sum("foreign_net", 5),
+                    "foreign_20d": _sum("foreign_net", 20),
+                    "institution_5d": _sum("institution_net", 5),
+                    "institution_20d": _sum("institution_net", 20),
+                    "foreign_streak": foreign_streak,
+                    "foreign_ratio_latest": daily[0].get("foreign_ratio"),
+                },
+            }
+        except Exception as e:
+            logger.error(f"Failed to get investor trading for {code}: {e}")
+            return {"available": False, "message": str(e)}
+
+    def get_wisefn_sector(self, code: str) -> str:
+        """WISEfn에서 한국어 WICS 업종명 가져오기 (KRX 종목 전용)
+
+        yfinance는 한국 종목에 영문 sector만 주거나 비어있는 경우가 많아
+        이 폴백이 실질적인 한국어 섹터 데이터 소스 역할.
+        """
+        import re
+        url = "https://navercomp.wisereport.co.kr/v2/company/c1010001.aspx"
+        try:
+            r = requests.get(
+                url,
+                params={"cmp_cd": code},
+                headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                                       "AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"},
+                timeout=8,
+            )
+            m = re.search(r"WICS\s*:\s*([가-힣A-Za-z0-9·&,()\s]+?)\s*<", r.text)
+            return m.group(1).strip() if m else ""
+        except Exception as e:
+            logger.error(f"Failed to get WISEfn sector for {code}: {e}")
+            return ""
+
     def get_naver_company_overview(self, code: str) -> Dict[str, str]:
         """네이버 금융 기업개요 크롤링 (한국 소형/중형주 폴백)
 
@@ -1281,11 +1396,15 @@ class StockDataService:
                 if naver.get("description"):
                     description_kr = naver["description"]
 
+            # 섹터: yfinance는 한국 종목에 영문/누락이 많아 WISEfn 한국어 WICS로 교체
+            wise_sector = self.get_wisefn_sector(symbol)
+            sector_value = wise_sector or info.get('sector', '')
+
             financials_data = {
                 "available": True,
                 "currency": "KRW",
                 "description": description_kr,
-                "sector": info.get('sector', ''),
+                "sector": sector_value,
                 "industry": info.get('industry', ''),
                 "website": info.get('website', ''),
                 # 기본 정보

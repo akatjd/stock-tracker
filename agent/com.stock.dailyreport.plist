@@ -14,13 +14,13 @@
     <key>WorkingDirectory</key>
     <string>/Users/kms/Documents/claude/stock-tracker/agent</string>
 
-    <!-- 매일 오전 8시 30분 (한국장 개장 1시간 전 / 미국장 종료 후) -->
+    <!-- 매일 오전 6시 (API 소요 시간 1시간 여유) -->
     <key>StartCalendarInterval</key>
     <dict>
         <key>Hour</key>
-        <integer>8</integer>
+        <integer>6</integer>
         <key>Minute</key>
-        <integer>30</integer>
+        <integer>0</integer>
     </dict>
 
     <!-- 실패해도 재시작 안 함 (다음날 자동 재실행) -->

@@ -1,0 +1,213 @@
+"""
+새벽 미국 증시 + 크립토 뉴스 브리핑.
+
+수집된 채널 메시지 전체에서 Claude가 토픽별로 분류:
+  🇺🇸 미국 증시 브리핑 (1개 메시지)
+  ₿  크립토 브리핑    (1개 메시지)
+
+실행:
+  .venv/bin/python morning_briefing.py            # 전송
+  .venv/bin/python morning_briefing.py --no-send  # 터미널 출력만
+"""
+
+import argparse
+import asyncio
+import os
+import sys
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+
+import requests
+import pytz
+from telethon import TelegramClient
+from telethon.tl.types import Channel, Chat
+from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions, AssistantMessage, TextBlock
+
+ENV_PATH = Path(__file__).parent / ".env"
+if ENV_PATH.exists():
+    for line in ENV_PATH.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+KST = pytz.timezone("Asia/Seoul")
+SESSION_PATH = "/Users/kms/Documents/claude/telegram-blog-bot/session_telegram_bot"
+
+
+def _load_channels() -> list[str]:
+    raw = os.environ.get("MONITOR_CHANNELS", "")
+    return [c.strip() for c in raw.split(",") if c.strip()]
+
+
+async def collect_all_messages(channels: list[str]) -> list[str]:
+    """모든 채널 메시지를 시간순으로 합쳐서 반환."""
+    api_id = int(os.environ.get("TELEGRAM_API_ID", "0"))
+    api_hash = os.environ.get("TELEGRAM_API_HASH", "")
+    phone = os.environ.get("TELEGRAM_PHONE", "")
+
+    all_messages = []
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    target_set = {c.lstrip("@").lower() for c in channels}
+    target_names = {c.lstrip("@") for c in channels}
+
+    async with TelegramClient(SESSION_PATH, api_id, api_hash) as client:
+        await client.start(phone=phone)
+
+        async for dialog in client.iter_dialogs():
+            entity = dialog.entity
+            if not isinstance(entity, (Channel, Chat)):
+                continue
+
+            name = dialog.name or ""
+            username = getattr(entity, "username", None) or ""
+            matched = (
+                username.lower() in target_set
+                or name in target_names
+                or name.lower() in target_set
+            )
+            if not matched:
+                continue
+
+            count = 0
+            try:
+                async for msg in client.iter_messages(entity, limit=100):
+                    if not msg.date:
+                        continue
+                    msg_dt = msg.date if msg.date.tzinfo else msg.date.replace(tzinfo=timezone.utc)
+                    if msg_dt < cutoff:
+                        break
+                    if msg.text and msg.text.strip():
+                        all_messages.append(msg.text.strip())
+                        count += 1
+            except Exception as e:
+                print(f"  ⚠️  '{name}' 수집 실패: {e}", file=sys.stderr)
+            if count:
+                print(f"  📥 '{name}': {count}개")
+
+    return all_messages
+
+
+async def _ask_claude(prompt: str) -> str:
+    options = ClaudeAgentOptions(
+        model="sonnet",
+        permission_mode="bypassPermissions",
+        max_turns=1,
+    )
+    chunks = []
+    async with ClaudeSDKClient(options=options) as client:
+        await client.query(prompt)
+        async for msg in client.receive_response():
+            if isinstance(msg, AssistantMessage):
+                for block in msg.content:
+                    if isinstance(block, TextBlock) and block.text:
+                        chunks.append(block.text)
+    return "".join(chunks).strip()
+
+
+async def summarize_topic(all_messages: list[str], topic: str, emoji: str, date_str: str) -> str:
+    """전체 메시지에서 특정 토픽만 추려 요약."""
+    msgs_text = "\n".join(f"- {m}" for m in all_messages)
+
+    if topic == "us_stocks":
+        topic_desc = "미국 주식 시장 (나스닥, S&P500, 개별 종목, 금리, 경제지표, 연준 등)"
+        header = f"🇺🇸 *미국 증시 브리핑*"
+    else:
+        topic_desc = "암호화폐·크립토 (비트코인, 이더리움, 알트코인, ETF, 규제 등)"
+        header = f"₿ *크립토 브리핑*"
+
+    prompt = (
+        f"아래 메시지들에서 [{topic_desc}] 관련 내용만 추려 요약해줘.\n\n"
+        f"[출력 규칙]\n"
+        f"- 첫 줄: {header}\n"
+        f"  {date_str}\n"
+        f"  (이 두 줄만 고정, 나머지는 아래 형식)\n"
+        f"- 빈 줄 하나 후 불릿 포인트(•)로 핵심 5~7개\n"
+        f"- *별표*로 핵심 수치·종목·코인명 강조\n"
+        f"- 표(table) 절대 금지, 마크다운 헤더(#) 금지\n"
+        f"- 모바일 한 줄 너비 준수\n"
+        f"- 해당 토픽 내용이 없으면 '• 관련 소식 없음' 한 줄\n\n"
+        f"[메시지 전체]\n{msgs_text}"
+    )
+    return await _ask_claude(prompt)
+
+
+def _send_one(text: str, token: str, chat_id: str) -> bool:
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    r = requests.post(url, data={
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "Markdown",
+        "disable_web_page_preview": "true",
+    })
+    if not r.ok:
+        r = requests.post(url, data={
+            "chat_id": chat_id,
+            "text": text,
+            "disable_web_page_preview": "true",
+        })
+    return r.ok
+
+
+def send_to_all(text: str, token: str, chat_ids: list[str]) -> bool:
+    ok = True
+    for cid in chat_ids:
+        if not _send_one(text, token, cid):
+            print(f"❌ {cid} 전송 실패", file=sys.stderr)
+            ok = False
+    return ok
+
+
+async def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--no-send", action="store_true")
+    args = parser.parse_args()
+
+    channels = _load_channels()
+    if not channels:
+        print("⚠️  MONITOR_CHANNELS 가 비어 있습니다.")
+        sys.exit(0)
+
+    now_kst = datetime.now(KST)
+    weekdays = ["월", "화", "수", "목", "금", "토", "일"]
+    date_str = f"{now_kst.strftime('%Y-%m-%d')} ({weekdays[now_kst.weekday()]})"
+
+    print(f"🌅 모닝 브리핑 시작 ({now_kst.strftime('%Y-%m-%d %H:%M')})")
+    print(f"   채널: {', '.join(channels)}")
+
+    all_messages = await collect_all_messages(channels)
+    if not all_messages:
+        print("⚠️  수집된 메시지 없음")
+        sys.exit(0)
+
+    print(f"   총 {len(all_messages)}개 메시지 수집")
+
+    print("  🤖 미국 증시 요약 중...")
+    us_text = await summarize_topic(all_messages, "us_stocks", "🇺🇸", date_str)
+
+    print("  🤖 크립토 요약 중...")
+    crypto_text = await summarize_topic(all_messages, "crypto", "₿", date_str)
+
+    if args.no_send:
+        print(f"\n{'━'*20}\n{us_text}\n")
+        print(f"{'━'*20}\n{crypto_text}")
+        return
+
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    raw_ids = os.environ.get("TELEGRAM_CHAT_ID", "")
+    chat_ids = [c.strip() for c in raw_ids.split(",") if c.strip()]
+    if not token or not chat_ids:
+        print("⚠️  TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID 없음")
+        sys.exit(1)
+
+    print(f"📤 전송 중... ({len(chat_ids)}개 대상)")
+    send_to_all(us_text, token, chat_ids)
+    print("  ✅ 미국 증시 브리핑 전송")
+    send_to_all(crypto_text, token, chat_ids)
+    print("  ✅ 크립토 브리핑 전송")
+    print("✅ 모닝 브리핑 완료")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -28,7 +28,7 @@ def build_options(model: str = "sonnet") -> ClaudeAgentOptions:
         allowed_tools=ALLOWED_TOOL_NAMES,
         model=model,
         permission_mode="bypassPermissions",  # 화이트리스트로만 도구 노출하므로 안전
-        max_turns=8,
+        max_turns=20,  # 테마/다종목 분석 시 도구 호출이 10회 이상 필요 — 여유 확보
     )
 
 
