@@ -4,6 +4,7 @@ import {
   Area, AreaChart, ComposedChart, Bar, ReferenceLine, Legend, Cell
 } from 'recharts'
 import TradingChart from './components/TradingChart'
+import Dashboard from './components/Dashboard'
 import './App.css'
 
 function App() {
@@ -961,20 +962,31 @@ function App() {
 
       <div className="tab-bar">
         <button
+          className={`tab-btn ${activeTab === 'dashboard' ? 'active' : ''}`}
+          onClick={() => setActiveTab('dashboard')}
+        >
+          📊 대시보드
+        </button>
+        <button
           className={`tab-btn ${activeTab === 'scanner' ? 'active' : ''}`}
           onClick={() => setActiveTab('scanner')}
         >
-          RSI 스캐너
+          🔍 RSI 스캐너
         </button>
         <button
           className={`tab-btn ${activeTab === 'chat' ? 'active' : ''}`}
           onClick={() => setActiveTab('chat')}
         >
-          AI 어시스턴트
+          🤖 AI 어시스턴트
         </button>
       </div>
 
       <main className="main">
+        {activeTab === 'dashboard' && (
+          <Dashboard
+            onSelectStock={({ symbol, market }) => fetchStockDetail({ symbol, market })}
+          />
+        )}
         {activeTab === 'chat' && (
           <div className="chat-container">
             {/* === [CLAUDE-PRO ADDON] === 백엔드/모델 토글 === */}
