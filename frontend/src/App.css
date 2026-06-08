@@ -2615,12 +2615,27 @@ tr.oversold-row .rsi-badge {
 .dash-search-name { color: #d1d4dc; }
 .dash-search-meta { color: #666; font-size: 12px; }
 
-.dash-refresh-info {
+.dash-status-bar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   margin-left: auto;
 }
+
+.dash-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  animation: dash-dot-pulse 2s ease-in-out infinite;
+}
+
+@keyframes dash-dot-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+.dash-status-label { color: #9ca3af; font-size: 13px; }
 
 .dash-refresh-btn {
   background: #252836;
@@ -2629,7 +2644,7 @@ tr.oversold-row .rsi-badge {
   color: #9ca3af;
   cursor: pointer;
   font-size: 13px;
-  padding: 6px 12px;
+  padding: 5px 10px;
   transition: color 0.2s;
 }
 .dash-refresh-btn:hover { color: #667eea; }

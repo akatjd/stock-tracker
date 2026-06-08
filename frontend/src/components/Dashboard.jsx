@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 
 const API = 'http://localhost:8001/api/v1'
 const STORAGE_KEY = 'dashboard_watchlist'
-const REFRESH_SEC = 60
+const REFRESH_SEC = 30  // SSE 갱신 주기 (서버와 일치)
 
 const DEFAULT_WATCHLIST = [
   { symbol: '005930', market: 'KOSPI',  name: '삼성전자' },
@@ -12,7 +12,7 @@ const DEFAULT_WATCHLIST = [
 ]
 
 function rsiColor(rsi) {
-  if (rsi === null || rsi === undefined) return '#888'
+  if (rsi == null) return '#888'
   if (rsi <= 30) return '#ef5350'
   if (rsi <= 40) return '#ff9800'
   if (rsi >= 70) return '#ef5350'
@@ -21,7 +21,7 @@ function rsiColor(rsi) {
 }
 
 function rsiLabel(rsi) {
-  if (rsi === null || rsi === undefined) return ''
+  if (rsi == null) return ''
   if (rsi <= 30) return '🚨 과매도'
   if (rsi <= 40) return '👀 관심'
   if (rsi >= 70) return '🔴 과매수'
@@ -42,7 +42,7 @@ function StockCard({ item, data, loading, onClick }) {
     </div>
   )
 
-  if (!data || data.error) return (
+  if (!data || data.error || !data.ok) return (
     <div className="dash-card dash-card--error" onClick={onClick}>
       <div className="dash-card-header">
         <span className="dash-name">{name || symbol}</span>
@@ -61,15 +61,14 @@ function StockCard({ item, data, loading, onClick }) {
   const fin = data.financials || {}
   const basic = fin.basic || fin
   const per = basic.trailingPE ?? basic.per ?? basic.forwardPE
-  const roe = fin.profitability?.roe ?? basic.roe
+  const profitability = fin.profitability || {}
+  const roe = profitability.roe ?? basic.roe
 
   const priceStr = isUS
     ? `$${price?.toLocaleString('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
     : `${price?.toLocaleString('ko')}원`
 
-  const maTrend = ma5 && ma20
-    ? ma5 > ma20 ? 'up' : 'down'
-    : null
+  const maTrend = ma5 && ma20 ? (ma5 > ma20 ? 'up' : 'down') : null
 
   return (
     <div className="dash-card" onClick={onClick} title="클릭하여 상세 보기">
@@ -88,12 +87,12 @@ function StockCard({ item, data, loading, onClick }) {
         </span>
       </div>
 
-      {rsi !== null && rsi !== undefined && (
+      {rsi != null && (
         <div className="dash-rsi-row">
           <div className="dash-rsi-bar-wrap">
             <div
               className="dash-rsi-bar-fill"
-              style={{ width: `${rsi}%`, background: rsiColor(rsi) }}
+              style={{ width: `${Math.min(rsi, 100)}%`, background: rsiColor(rsi) }}
             />
           </div>
           <div className="dash-rsi-info">
@@ -138,87 +137,103 @@ export default function Dashboard({ onSelectStock }) {
       return saved ? JSON.parse(saved) : DEFAULT_WATCHLIST
     } catch { return DEFAULT_WATCHLIST }
   })
+
   const [stockData, setStockData] = useState({})
-  const [loadingSet, setLoadingSet] = useState(new Set())
+  const [loadingKeys, setLoadingKeys] = useState(new Set())
+  const [status, setStatus] = useState('connecting')  // connecting | live | error
+  const [lastUpdated, setLastUpdated] = useState(null)
   const [countdown, setCountdown] = useState(REFRESH_SEC)
+
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState([])
   const [isSearching, setIsSearching] = useState(false)
-  const timerRef = useRef(null)
+
+  const esRef = useRef(null)
   const countRef = useRef(null)
 
-  const fetchOne = useCallback(async (item) => {
-    const key = `${item.symbol}_${item.market}`
-    setLoadingSet(prev => new Set(prev).add(key))
-    try {
-      const r = await fetch(
-        `${API}/stock/detail/${item.symbol}?market=${item.market}&period=3mo&interval=1d`
-      )
-      const d = await r.json()
-      setStockData(prev => ({ ...prev, [key]: d }))
-    } catch {
-      setStockData(prev => ({ ...prev, [key]: { error: true } }))
-    } finally {
-      setLoadingSet(prev => { const s = new Set(prev); s.delete(key); return s })
+  // SSE 연결 — watchlist가 바뀔 때마다 재연결
+  const connect = useCallback((list) => {
+    if (esRef.current) {
+      esRef.current.close()
+      esRef.current = null
     }
+    if (list.length === 0) {
+      setStatus('live')
+      return
+    }
+
+    const symbolsParam = list.map(w => `${w.symbol}:${w.market}`).join(',')
+    const url = `${API}/dashboard/stream?symbols=${encodeURIComponent(symbolsParam)}&interval=${REFRESH_SEC}`
+    const es = new EventSource(url)
+    esRef.current = es
+
+    // 연결 중 표시
+    setStatus('connecting')
+    setLoadingKeys(new Set(list.map(w => `${w.symbol}_${w.market}`)))
+
+    es.onmessage = (e) => {
+      // heartbeat 코멘트 라인은 onmessage로 안 옴 — 무시
+      try {
+        const msg = JSON.parse(e.data)
+
+        if (msg.type === 'connected') {
+          setStatus('live')
+        }
+
+        if (msg.type === 'update') {
+          const newData = {}
+          msg.stocks.forEach(s => {
+            newData[`${s.symbol}_${s.market}`] = s
+          })
+          setStockData(prev => ({ ...prev, ...newData }))
+          setLoadingKeys(new Set())
+          setLastUpdated(new Date())
+
+          // 카운트다운 리셋
+          setCountdown(REFRESH_SEC)
+          clearInterval(countRef.current)
+          countRef.current = setInterval(() => {
+            setCountdown(c => Math.max(c - 1, 0))
+          }, 1000)
+        }
+      } catch { /* ignore parse errors */ }
+    }
+
+    es.onerror = () => {
+      setStatus('error')
+    }
+
+    return () => es.close()
   }, [])
 
-  const fetchAll = useCallback((list) => {
-    list.forEach(item => fetchOne(item))
-  }, [fetchOne])
-
-  const resetTimer = useCallback(() => {
-    setCountdown(REFRESH_SEC)
-    clearInterval(countRef.current)
-    countRef.current = setInterval(() => {
-      setCountdown(c => {
-        if (c <= 1) { return REFRESH_SEC }
-        return c - 1
-      })
-    }, 1000)
-  }, [])
-
-  // 최초 로드 + 주기적 갱신
-  useEffect(() => {
-    fetchAll(watchlist)
-    resetTimer()
-
-    timerRef.current = setInterval(() => {
-      fetchAll(watchlist)
-      resetTimer()
-    }, REFRESH_SEC * 1000)
-
-    return () => {
-      clearInterval(timerRef.current)
-      clearInterval(countRef.current)
-    }
-  }, [watchlist, fetchAll, resetTimer])
-
-  // watchlist 변경 시 localStorage 저장
+  // watchlist 변경 시 재연결 + localStorage 저장
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(watchlist))
-  }, [watchlist])
+    connect(watchlist)
+    return () => {
+      esRef.current?.close()
+      clearInterval(countRef.current)
+    }
+  }, [watchlist, connect])
 
-  const addStock = (item) => {
+  const addStock = useCallback((item) => {
     const key = `${item.symbol}_${item.market}`
     if (watchlist.some(w => `${w.symbol}_${w.market}` === key)) return
-    const newList = [...watchlist, item]
-    setWatchlist(newList)
-    fetchOne(item)
+    setWatchlist(prev => [...prev, item])
     setSearchQuery('')
     setSearchResults([])
-  }
+  }, [watchlist])
 
-  const removeStock = (item, e) => {
+  const removeStock = useCallback((item, e) => {
     e.stopPropagation()
     const key = `${item.symbol}_${item.market}`
     setWatchlist(prev => prev.filter(w => `${w.symbol}_${w.market}` !== key))
     setStockData(prev => { const d = { ...prev }; delete d[key]; return d })
-  }
+  }, [])
 
-  const handleSearch = async (q) => {
+  const handleSearch = useCallback(async (q) => {
     setSearchQuery(q)
-    if (q.trim().length < 1) { setSearchResults([]); return }
+    if (!q.trim()) { setSearchResults([]); return }
     setIsSearching(true)
     try {
       const r = await fetch(`${API}/stock/search?query=${encodeURIComponent(q)}&limit=5`)
@@ -226,17 +241,21 @@ export default function Dashboard({ onSelectStock }) {
       setSearchResults(d.results || [])
     } catch { setSearchResults([]) }
     finally { setIsSearching(false) }
-  }
+  }, [])
 
   const sorted = [...watchlist].sort((a, b) => {
-    const ka = `${a.symbol}_${a.market}`
-    const kb = `${b.symbol}_${b.market}`
-    const ra = stockData[ka]?.rsi
-    const rb = stockData[kb]?.rsi
+    const ra = stockData[`${a.symbol}_${a.market}`]?.rsi
+    const rb = stockData[`${b.symbol}_${b.market}`]?.rsi
     if (ra == null) return 1
     if (rb == null) return -1
     return ra - rb
   })
+
+  const statusDot = {
+    connecting: { color: '#ff9800', label: '연결 중' },
+    live:       { color: '#26a69a', label: '실시간' },
+    error:      { color: '#ef5350', label: '연결 끊김' },
+  }[status]
 
   return (
     <div className="dashboard">
@@ -264,11 +283,20 @@ export default function Dashboard({ onSelectStock }) {
             </div>
           )}
         </div>
-        <div className="dash-refresh-info">
-          <button className="dash-refresh-btn" onClick={() => { fetchAll(watchlist); resetTimer() }}>
-            ↻ 새로고침
-          </button>
-          <span className="dash-countdown">{countdown}초 후 갱신</span>
+
+        <div className="dash-status-bar">
+          <span className="dash-status-dot" style={{ background: statusDot.color }} />
+          <span className="dash-status-label">{statusDot.label}</span>
+          {status === 'live' && lastUpdated && (
+            <span className="dash-countdown">
+              다음 갱신 {countdown}초 후
+            </span>
+          )}
+          {status === 'error' && (
+            <button className="dash-refresh-btn" onClick={() => connect(watchlist)}>
+              재연결
+            </button>
+          )}
         </div>
       </div>
 
@@ -285,7 +313,7 @@ export default function Dashboard({ onSelectStock }) {
               <StockCard
                 item={item}
                 data={stockData[key]}
-                loading={loadingSet.has(key)}
+                loading={loadingKeys.has(key)}
                 onClick={() => onSelectStock?.({ symbol: item.symbol, market: item.market })}
               />
             </div>

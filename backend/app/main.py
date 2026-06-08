@@ -606,6 +606,59 @@ async def get_stock_rsi(
     return result
 
 
+@app.get("/api/v1/dashboard/stream")
+async def dashboard_stream(
+    symbols: str = Query(..., description="심볼 목록 (형식: SYMBOL:MARKET, 콤마 구분. 예: 005930:KOSPI,AAPL:NASDAQ)"),
+    interval: int = Query(30, description="갱신 주기(초)", ge=10, le=300),
+):
+    """
+    대시보드 실시간 스트림 (SSE)
+
+    watchlist 종목들의 가격·RSI를 주기적으로 push합니다.
+    클라이언트가 연결을 끊으면 서버도 자동 종료됩니다.
+    """
+    items = []
+    for part in symbols.split(","):
+        part = part.strip()
+        if ":" not in part:
+            continue
+        sym, mkt = part.split(":", 1)
+        items.append((sym.strip().upper(), mkt.strip().upper()))
+
+    async def fetch_one(symbol: str, market: str) -> dict:
+        loop = asyncio.get_event_loop()
+        try:
+            data = await loop.run_in_executor(
+                None,
+                lambda: stock_service.get_stock_detail(symbol, market, "3mo", "1d"),
+            )
+            return {"symbol": symbol, "market": market, "ok": True, **data}
+        except Exception as e:
+            return {"symbol": symbol, "market": market, "ok": False, "error": str(e)}
+
+    async def generate():
+        yield f"data: {json.dumps({'type': 'connected', 'count': len(items)})}\n\n"
+
+        while True:
+            results = await asyncio.gather(*[fetch_one(sym, mkt) for sym, mkt in items])
+            payload = json.dumps({"type": "update", "stocks": results}, ensure_ascii=False)
+            yield f"data: {payload}\n\n"
+
+            # 지정 주기 대기 (1초씩 나눠서 클라이언트 끊김 감지)
+            for _ in range(interval):
+                await asyncio.sleep(1)
+                yield ": heartbeat\n\n"  # keep-alive (클라이언트는 무시)
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(
