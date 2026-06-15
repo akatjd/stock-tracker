@@ -286,38 +286,37 @@ async def main():
         sys.exit(1)
 
     # 채널 브리핑 (MONITOR_CHANNELS 설정된 경우에만)
+    # 각 단계는 독립 실행 — 하나 실패해도 다음 단계로 진행
     channels_raw = os.environ.get("MONITOR_CHANNELS", "").strip()
     if channels_raw:
         venv_python = Path(__file__).parent / ".venv/bin/python"
+        SUBPROCESS_TIMEOUT = 600  # 10분 초과 시 강제 종료
 
-        print("\n📡 채널 브리핑 시작...")
-        channel_script = Path(__file__).parent / "channel_report.py"
-        result = subprocess.run(
-            [str(venv_python), str(channel_script)],
-            cwd=str(Path(__file__).parent),
-        )
-        if result.returncode != 0:
-            print("⚠️  채널 브리핑 전송 실패", file=sys.stderr)
+        def run_script(label: str, script_path: Path) -> bool:
+            print(f"\n{label} 시작...", flush=True)
+            try:
+                result = subprocess.run(
+                    [str(venv_python), str(script_path)],
+                    cwd=str(Path(__file__).parent),
+                    timeout=SUBPROCESS_TIMEOUT,
+                )
+                if result.returncode != 0:
+                    print(f"⚠️  {label} 실패 (exit {result.returncode})", file=sys.stderr, flush=True)
+                    return False
+                return True
+            except subprocess.TimeoutExpired:
+                print(f"⚠️  {label} 타임아웃 ({SUBPROCESS_TIMEOUT}초 초과)", file=sys.stderr, flush=True)
+                return False
+            except Exception as e:
+                print(f"⚠️  {label} 오류: {e}", file=sys.stderr, flush=True)
+                return False
 
-        print("\n🌅 모닝 브리핑 시작...")
-        morning_script = Path(__file__).parent / "morning_briefing.py"
-        result = subprocess.run(
-            [str(venv_python), str(morning_script)],
-            cwd=str(Path(__file__).parent),
-        )
-        if result.returncode != 0:
-            print("⚠️  모닝 브리핑 전송 실패", file=sys.stderr)
+        run_script("📡 채널 브리핑", Path(__file__).parent / "channel_report.py")
+        run_script("🌅 모닝 브리핑", Path(__file__).parent / "morning_briefing.py")
 
         # 경제 캘린더 — 월요일에만
         if datetime.now().weekday() == 0:
-            print("\n📅 경제 캘린더 시작...")
-            calendar_script = Path(__file__).parent / "economic_calendar.py"
-            result = subprocess.run(
-                [str(venv_python), str(calendar_script)],
-                cwd=str(Path(__file__).parent),
-            )
-            if result.returncode != 0:
-                print("⚠️  경제 캘린더 전송 실패", file=sys.stderr)
+            run_script("📅 경제 캘린더", Path(__file__).parent / "economic_calendar.py")
 
 
 if __name__ == "__main__":

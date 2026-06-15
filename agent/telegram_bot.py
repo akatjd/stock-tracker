@@ -40,6 +40,8 @@ KST = pytz.timezone("Asia/Seoul")
 
 BASE_URL = "http://localhost:8001/api/v1"
 
+REPORT_DIR = Path(__file__).parent / "reports"
+
 HELP_TEXT = (
     "📋 *사용 가능한 명령어*\n\n"
     "• /뉴스 or /news — 주식+크립토 통합 브리핑\n"
@@ -47,6 +49,7 @@ HELP_TEXT = (
     "• /크립토 or /crypto — 크립토 브리핑\n"
     "• /종목 <검색어> — 종목 즉시 조회\n"
     "  예) /종목 삼성전자  /종목 AAPL\n"
+    "• /리포트 or /report — 오늘 시장 리포트 재전송\n"
     "• /도움 or /help — 이 안내 메시지\n\n"
     "⏱ 뉴스 브리핑: 약 1~2분 소요\n"
     "⚡ 종목 조회: 약 10~20초 소요"
@@ -131,6 +134,32 @@ async def handle_news(token: str, chat_id: int, mode: str) -> None:
             send_message(token, chat_id, crypto_text)
         except Exception as e:
             send_message(token, chat_id, f"❌ 크립토 요약 실패: {e}")
+
+
+def handle_resend_report(token: str, chat_id: int) -> None:
+    """최신 저장 리포트를 텔레그램으로 재전송."""
+    files = sorted(REPORT_DIR.glob("*.md"), reverse=True) if REPORT_DIR.exists() else []
+    if not files:
+        send_message(token, chat_id, "❌ 저장된 리포트가 없습니다.")
+        return
+
+    latest = files[0]
+    # 파일명에서 날짜 추출 (예: 2026-06-15_0803.md)
+    date_label = latest.stem.replace("_", " ")
+    text = latest.read_text().strip()
+
+    if not text or not text.startswith("📊"):
+        send_message(token, chat_id, f"⚠️ 리포트 형식이 올바르지 않습니다: {latest.name}")
+        return
+
+    send_message(token, chat_id, f"📁 *{date_label}* 리포트를 재전송합니다.")
+
+    # send_telegram 재사용 (섹션 분할 전송)
+    from daily_report import send_telegram
+    raw_ids = os.environ.get("TELEGRAM_CHAT_ID", "")
+    chat_ids = [c.strip() for c in raw_ids.split(",") if c.strip()]
+    for cid in chat_ids:
+        send_telegram(text, token, cid)
 
 
 def _fmt_price(price, currency: str) -> str:
@@ -235,6 +264,8 @@ async def process_update(token: str, update: dict) -> None:
         await handle_news(token, chat_id, "stock")
     elif cmd in ("/크립토", "/crypto"):
         await handle_news(token, chat_id, "crypto")
+    elif cmd in ("/리포트", "/report"):
+        handle_resend_report(token, chat_id)
     elif cmd == "/종목":
         if not args_text:
             send_message(token, chat_id, "사용법: `/종목 삼성전자` 또는 `/종목 AAPL`")
