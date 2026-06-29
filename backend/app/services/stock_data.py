@@ -200,6 +200,99 @@ class StockDataService:
 
         return self._exchange_rate_cache or 1350.0  # 실패 시 기본값
 
+    def get_market_indices(self) -> dict:
+        """KOSPI·KOSDAQ·코스피200 마감 지수 조회 (yfinance)."""
+        targets = {
+            "KOSPI":  "^KS11",
+            "KOSDAQ": "^KQ11",
+        }
+        result = {}
+        for name, symbol in targets.items():
+            try:
+                ticker = yf.Ticker(symbol)
+                hist = ticker.history(period="5d")
+                if len(hist) < 2:
+                    continue
+                today = hist.iloc[-1]
+                prev  = hist.iloc[-2]
+                change = float(today["Close"]) - float(prev["Close"])
+                pct    = change / float(prev["Close"]) * 100
+                result[name] = {
+                    "close":      round(float(today["Close"]), 2),
+                    "change":     round(change, 2),
+                    "change_pct": round(pct, 2),
+                    "high":       round(float(today["High"]), 2),
+                    "low":        round(float(today["Low"]), 2),
+                    "volume":     int(today["Volume"]),
+                }
+            except Exception as e:
+                result[name] = {"error": str(e)}
+        return result
+
+    def get_us_market_indices(self) -> dict:
+        """S&P500·NASDAQ·Dow Jones 마감 지수 조회 (yfinance)."""
+        targets = {
+            "S&P500":  "^GSPC",
+            "NASDAQ":  "^IXIC",
+            "Dow":     "^DJI",
+        }
+        result = {}
+        for name, symbol in targets.items():
+            try:
+                ticker = yf.Ticker(symbol)
+                hist = ticker.history(period="5d")
+                if len(hist) < 2:
+                    continue
+                today = hist.iloc[-1]
+                prev  = hist.iloc[-2]
+                change = float(today["Close"]) - float(prev["Close"])
+                pct    = change / float(prev["Close"]) * 100
+                result[name] = {
+                    "close":      round(float(today["Close"]), 2),
+                    "change":     round(change, 2),
+                    "change_pct": round(pct, 2),
+                    "high":       round(float(today["High"]), 2),
+                    "low":        round(float(today["Low"]), 2),
+                    "volume":     int(today["Volume"]),
+                }
+            except Exception as e:
+                result[name] = {"error": str(e)}
+        return result
+
+    def get_crypto_market(self) -> dict:
+        """BTC·ETH·SOL·XRP·BNB 현재 가격·등락률 조회 (yfinance)."""
+        targets = {
+            "BTC": "BTC-USD",
+            "ETH": "ETH-USD",
+            "SOL": "SOL-USD",
+            "XRP": "XRP-USD",
+            "BNB": "BNB-USD",
+        }
+        result = {}
+        for name, symbol in targets.items():
+            try:
+                ticker = yf.Ticker(symbol)
+                hist = ticker.history(period="5d")
+                if len(hist) < 2:
+                    continue
+                today = hist.iloc[-1]
+                prev  = hist.iloc[-2]
+                price  = float(today["Close"])
+                change = price - float(prev["Close"])
+                pct    = change / float(prev["Close"]) * 100
+                result[name] = {
+                    "price":      round(price, 2),
+                    "change":     round(change, 2),
+                    "change_pct": round(pct, 2),
+                    "high":       round(float(today["High"]), 2),
+                    "low":        round(float(today["Low"]), 2),
+                    "volume":     int(today["Volume"]),
+                    "symbol":     symbol,
+                }
+            except Exception as e:
+                result[name] = {"error": str(e)}
+        return result
+
     def get_naver_investor_trading(self, code: str) -> Dict:
         """네이버 금융 외국인/기관 매매동향 크롤링 (한국 주식 전용)
 
@@ -1127,7 +1220,8 @@ class StockDataService:
         """한국 주식 상세 정보"""
         try:
             # 기간 설정
-            period_days = {"1mo": 30, "3mo": 90, "6mo": 180, "1y": 365, "2y": 730, "5y": 1825}
+            period_days = {"1mo": 30, "3mo": 90, "6mo": 180, "1y": 365, "2y": 730,
+                           "5y": 1825, "10y": 3650, "max": 9125}
             days = period_days.get(period, 180)
 
             end_date = datetime.now()

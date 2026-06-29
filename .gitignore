@@ -15,8 +15,20 @@ ENV/
 # npm
 package-lock.json
 
-# 자동 생성 리포트
+# 자동 생성 리포트·드래프트 (생성물 — 커밋 제외)
 agent/reports/
+agent/blog_drafts/
+agent/blog_drafts_us/
+agent/blog_drafts_crypto/
+agent/blog_drafts_analysis/
+agent/blog_drafts_weekly/
+
+# 런타임 상태·세션 (생성물/개인정보)
+*.session
+agent/onchain_state.json
+
+# venv 백업
+backend/.venv_py39_backup/
 
 # Node
 node_modules/

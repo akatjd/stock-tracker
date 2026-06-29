@@ -123,6 +123,15 @@ REPORT_PROMPT = """오늘의 시장 리포트를 작성해줘. 출력은 텔레�
 📌 *종합 시각*
 2~3줄로 오늘 핵심 메시지 정리
 
+━━━━━━━━━━━━━━━━━━
+
+🗂 *데이터 출처*
+• 주가·RSI: FinanceDataReader (KRX) + yfinance (Yahoo)
+• 재무지표: yfinance + 네이버 WISEfn
+• 뉴스 (KR): 네이버 금융
+• 뉴스 (US): Yahoo Finance
+• 분석: Claude Sonnet — 조회 수치만 인용
+
 반드시 도구를 호출해서 실제 수치를 인용해라. 추측 금지.
 표(|---|---|) 절대 쓰지 말 것. 줄 단위 블록 형식 엄수."""
 

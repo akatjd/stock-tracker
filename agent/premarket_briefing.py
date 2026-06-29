@@ -1,0 +1,164 @@
+"""
+장 시작 전 프리뷰 브리핑 — 매일 08:00 KST 자동 실행 (launchd)
+
+  · 미국 선물 (S&P500 선물, 나스닥 선물, 다우 선물)
+  · 야간 BTC/ETH 가격 동향
+  · 주요 환율 (USD/KRW, USD/JPY)
+  · 오늘 주목할 경제 지표·이벤트
+  → 텔레그램 전송 (2~3분 소요)
+
+실행:
+  .venv/bin/python premarket_briefing.py            # 생성 + 전송
+  .venv/bin/python premarket_briefing.py --no-send  # 출력만
+"""
+
+import argparse
+import asyncio
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import requests
+import pytz
+
+from claude_agent_sdk import ClaudeSDKClient, AssistantMessage, TextBlock
+from claude_agent import build_options
+
+ENV_PATH = Path(__file__).parent / ".env"
+if ENV_PATH.exists():
+    for line in ENV_PATH.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+KST = pytz.timezone("Asia/Seoul")
+
+
+def _build_prompt(date_str: str) -> str:
+    return f"""오늘({date_str}) 국내 장 시작 전 프리뷰를 작성해줘. 간결하고 핵심만.
+
+[작업 순서]
+1. get_us_market_index → S&P500·NASDAQ·Dow 현재값 (선물 또는 전일 마감)
+2. get_crypto_market → BTC·ETH 현재가·등락률
+3. get_stock_rsi (symbol=KRW=X, market=NASDAQ) → 달러/원 환율
+4. 조회한 수치 기반으로 오늘 장 영향 요인 분석
+
+[형식 규칙]
+- ** 볼드 마크다운 절대 사용 금지
+- 마크다운 헤더(#) 사용 금지
+- 도구 사용 내역·메타 정보 출력 금지
+- 전체 300~500자, 짧고 핵심만
+
+[정확히 이 구조로 출력]
+
+🌅 {date_str} 장 시작 전 체크
+
+💵 미국 증시 (전일 마감)
+S&P500  X,XXX.XX (▲/▼X.XX%)
+NASDAQ  X,XXX.XX (▲/▼X.XX%)
+Dow     X,XXX.XX (▲/▼X.XX%)
+
+🪙 크립토 현재
+BTC $XX,XXX (▲/▼X.X%)
+ETH $X,XXX (▲/▼X.X%)
+
+💱 환율
+달러/원 X,XXX.XX원
+
+📌 오늘 주목 포인트
+• 포인트 1 (오늘 장에 영향 줄 요소)
+• 포인트 2
+• 포인트 3
+
+반드시 도구 호출로 실제 수치 확인. 추측 금지."""
+
+
+async def generate_preview(date_str: str) -> str:
+    prompt = _build_prompt(date_str)
+    options = build_options(model="haiku")  # 빠른 응답용 haiku
+    chunks = []
+
+    async with ClaudeSDKClient(options=options) as client:
+        await client.query(prompt)
+        async for msg in client.receive_response():
+            if not isinstance(msg, AssistantMessage):
+                continue
+            has_tool = any(hasattr(b, "name") and hasattr(b, "input") for b in msg.content)
+            for block in msg.content:
+                if isinstance(block, TextBlock) and not has_tool:
+                    chunks.append(block.text)
+                elif hasattr(block, "name"):
+                    print(f"  🔧 {getattr(block, 'name', '?')}", flush=True)
+
+    text = "".join(chunks).strip()
+    for marker in ["🌅", "💵", "━"]:
+        idx = text.find(marker)
+        if idx > 0:
+            text = text[idx:]
+            break
+    return text
+
+
+def send_telegram(text: str, token: str, chat_id: str) -> bool:
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    ok = True
+    for cid in chat_id.split(","):
+        cid = cid.strip()
+        if not cid:
+            continue
+        r = requests.post(url, data={
+            "chat_id": cid,
+            "text": text,
+            "disable_web_page_preview": "true",
+        })
+        if not r.ok:
+            print(f"❌ 전송 실패 ({cid}): {r.text}", file=sys.stderr)
+            ok = False
+    return ok
+
+
+async def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--no-send", action="store_true")
+    args = parser.parse_args()
+
+    now_kst = datetime.now(KST)
+    weekdays = ["월", "화", "수", "목", "금", "토", "일"]
+    date_str = f"{now_kst.strftime('%Y-%m-%d')} ({weekdays[now_kst.weekday()]})"
+
+    print(f"🌅 장 시작 전 프리뷰 생성 ({now_kst.strftime('%Y-%m-%d %H:%M')})", flush=True)
+
+    try:
+        text = await generate_preview(date_str)
+    except Exception as e:
+        print(f"❌ 생성 실패: {e}", file=sys.stderr, flush=True)
+        sys.exit(1)
+
+    if not text.strip():
+        print("❌ 빈 응답", file=sys.stderr, flush=True)
+        sys.exit(1)
+
+    print("✅ 생성 완료", flush=True)
+
+    if args.no_send:
+        print("\n" + text)
+        return
+
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    if not token or not chat_id:
+        print("⚠️  TELEGRAM 환경변수 없음", flush=True)
+        print(text)
+        return
+
+    if send_telegram(text, token, chat_id):
+        print("✅ 전송 완료", flush=True)
+    else:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

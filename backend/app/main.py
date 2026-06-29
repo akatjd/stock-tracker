@@ -368,6 +368,197 @@ async def preview_scan_stocks(
     }
 
 
+@app.get("/api/v1/stocks/top-kr-change")
+async def top_kr_change(
+    limit: int = Query(100, description="시총 상위 N개", ge=10, le=300),
+    change_threshold: float = Query(3.0, description="등락률 절댓값 필터 (0이면 전체 반환)"),
+):
+    """
+    국내 시총 상위 N개 종목의 당일 등락률 배치 조회.
+    alert_monitor 에서 장중 급등락 감시용으로 사용.
+    """
+    import yfinance as yf
+
+    loop = asyncio.get_event_loop()
+
+    def _fetch():
+        import FinanceDataReader as fdr
+        # fdr에서 직접 시총+Market 컬럼 포함한 전체 목록 가져오기
+        try:
+            kospi_df = fdr.StockListing('KOSPI')
+            kosdaq_df = fdr.StockListing('KOSDAQ')
+        except Exception as e:
+            logger.error(f"fdr listing 실패: {e}")
+            return []
+
+        rows = []
+        for _, r in kospi_df.iterrows():
+            code = str(r.get("Code", "")).zfill(6)
+            if not code or code == "000000":
+                continue
+            rows.append({"code": code, "name": r.get("Name", code),
+                         "market": "KOSPI", "suffix": ".KS",
+                         "market_cap": r.get("Marcap") or 0})
+        for _, r in kosdaq_df.iterrows():
+            code = str(r.get("Code", "")).zfill(6)
+            if not code or code == "000000":
+                continue
+            rows.append({"code": code, "name": r.get("Name", code),
+                         "market": "KOSDAQ", "suffix": ".KQ",
+                         "market_cap": r.get("Marcap") or 0})
+
+        rows.sort(key=lambda x: x["market_cap"], reverse=True)
+        top = rows[:limit]
+
+        symbols = [item["code"] + item["suffix"] for item in top]
+        try:
+            data = yf.download(
+                symbols,
+                period="2d",
+                interval="1d",
+                progress=False,
+                auto_adjust=True,
+            )
+        except Exception as e:
+            logger.error(f"yf.download 실패: {e}")
+            return None, []
+
+        if data.empty:
+            return None, []
+
+        # 최신 봉 기준일 (장 시작 전·주말이면 직전 거래일이 됨)
+        try:
+            as_of = data.index[-1].date().isoformat()
+        except Exception:
+            as_of = None
+
+        close_df = data["Close"] if "Close" in data.columns else None
+        if close_df is None:
+            return as_of, []
+
+        results = []
+        for item, sym in zip(top, symbols):
+            try:
+                if hasattr(close_df, "columns"):
+                    col = close_df[sym] if sym in close_df.columns else None
+                else:
+                    col = close_df  # 단일 종목 시 Series
+                if col is None or len(col.dropna()) < 2:
+                    continue
+                col = col.dropna()
+                prev = float(col.iloc[-2])
+                curr = float(col.iloc[-1])
+                if prev == 0:
+                    continue
+                change_pct = round((curr / prev - 1) * 100, 2)
+                if change_threshold > 0 and abs(change_pct) < change_threshold:
+                    continue
+                results.append({
+                    "symbol": item["code"],
+                    "name": item["name"],
+                    "market": item["market"],
+                    "price": round(curr, 0),
+                    "change_pct": change_pct,
+                })
+            except Exception:
+                continue
+        return as_of, results
+
+    with ThreadPoolExecutor() as executor:
+        as_of, results = await loop.run_in_executor(executor, _fetch)
+
+    return {"as_of": as_of, "count": len(results), "stocks": results}
+
+
+# KSIC 세분류(Industry) → 넓은 섹터 버킷. 앞에서부터 매칭(우선순위 순).
+_KR_SECTOR_RULES = [
+    ("반도체",       ["반도체"]),
+    ("2차전지",      ["전지", "축전지"]),
+    ("전기·전자",    ["통신 및 방송 장비", "전자부품", "영상", "음향", "컴퓨터",
+                     "전기장비", "가전", "디스플레이", "표시장치", "마그네틱"]),
+    ("자동차",       ["자동차", "차체", "운송장비"]),
+    ("제약·바이오",  ["의약", "의료", "바이오", "생물", "기초 의약"]),
+    ("화학",         ["화학", "고무", "플라스틱", "도료"]),
+    ("철강·금속",    ["철강", "1차 금속", "금속 가공", "비철"]),
+    ("조선·기계",    ["선박", "조선", "기계", "엔진", "터빈"]),
+    ("건설",         ["건설", "토목", "건축"]),
+    ("인터넷·게임",  ["인터넷", "소프트웨어", "자료처리", "호스팅", "포털",
+                     "게임", "오락", "소프트웨어 개발"]),
+    ("통신",         ["전기 통신", "통신업"]),
+    ("금융·지주",    ["은행", "금융", "보험", "증권", "신용", "투자", "지주", "자산운용"]),
+    ("유통·소비재",  ["소매", "도매", "유통", "식료품", "음료", "담배", "의복",
+                     "화장품", "섬유", "음·식료품", "백화점"]),
+    ("운송·물류",    ["운송", "항공", "해운", "물류", "창고"]),
+    ("에너지",       ["전기업", "가스", "석유", "발전", "에너지", "원자력"]),
+    ("미디어·엔터",  ["방송", "영화", "미디어", "엔터", "출판", "광고"]),
+    ("건강식품·기타제조", ["식품", "비누", "세제"]),
+]
+
+
+def _classify_kr_sector(industry: str) -> str:
+    if not isinstance(industry, str) or not industry.strip():
+        return "기타"
+    for sector, keywords in _KR_SECTOR_RULES:
+        for kw in keywords:
+            if kw in industry:
+                return sector
+    return "기타"
+
+
+@app.get("/api/v1/stocks/heatmap-kr")
+async def heatmap_kr(
+    limit: int = Query(40, description="시총 상위 N개", ge=10, le=80),
+):
+    """
+    국내 시총 상위 N개 종목의 시총·등락률·섹터 배치 조회 (히트맵용).
+    fdr KRX(시총·등락률) + KRX-DESC(Industry → 섹터 분류) 병합.
+    """
+    loop = asyncio.get_event_loop()
+
+    def _fetch():
+        import FinanceDataReader as fdr
+        try:
+            krx = fdr.StockListing("KRX")
+            desc = fdr.StockListing("KRX-DESC")
+        except Exception as e:
+            logger.error(f"fdr 히트맵 listing 실패: {e}")
+            return []
+
+        # Code → Industry 매핑 (Sector 가 비어도 Industry 는 대부분 존재)
+        industry_map = {}
+        for _, r in desc.iterrows():
+            code = str(r.get("Code", "")).zfill(6)
+            ind = r.get("Industry")
+            if isinstance(ind, str) and ind.strip():
+                industry_map[code] = ind.strip()
+
+        rows = []
+        for _, r in krx.iterrows():
+            code = str(r.get("Code", "")).zfill(6)
+            cap = r.get("Marcap") or 0
+            name = r.get("Name", code)
+            if not cap or not isinstance(name, str):
+                continue
+            try:
+                chg = float(r.get("ChagesRatio"))
+            except (TypeError, ValueError):
+                chg = 0.0
+            rows.append({
+                "label": name,
+                "value": float(cap),
+                "change": round(chg, 2),
+                "sector": _classify_kr_sector(industry_map.get(code, "")),
+            })
+
+        rows.sort(key=lambda x: x["value"], reverse=True)
+        return rows[:limit]
+
+    with ThreadPoolExecutor() as executor:
+        rows = await loop.run_in_executor(executor, _fetch)
+
+    return {"count": len(rows), "stocks": rows}
+
+
 @app.get("/api/v1/stock/validate")
 async def validate_stock(
     symbol: str = Query(..., description="종목코드 또는 심볼"),
@@ -426,6 +617,45 @@ async def get_stock_detail(
         )
 
     return result
+
+
+@app.get("/api/v1/stock/chart/{symbol}")
+async def get_stock_chart(
+    symbol: str,
+    market: str = Query(..., description="시장 (KOSPI, KOSDAQ, NASDAQ, NYSE, CRYPTO)"),
+    timeframes: str = Query("multi", description="multi(일/주/월봉 통합) 또는 single(일봉)"),
+):
+    """기술적 분석 차트 PNG. 기본: 일봉·주봉·월봉을 한 장으로 합쳐 반환."""
+    from fastapi.responses import Response
+    from app.services.chart import render_multi_timeframe, render_technical_chart
+
+    loop = asyncio.get_event_loop()
+
+    # (interval, period) — 타임프레임별 충분한 봉수 확보
+    TF_FETCH = [("1d", "6mo"), ("1wk", "2y"), ("1mo", "max")]
+
+    def _build():
+        if timeframes == "single":
+            d = stock_service.get_stock_detail(symbol, market, "6mo", "1d")
+            return None if "error" in d else render_technical_chart(d, market)
+        details = {}
+        for interval, period in TF_FETCH:
+            try:
+                d = stock_service.get_stock_detail(symbol, market, period, interval)
+                if "error" not in d:
+                    details[interval] = d
+            except Exception:
+                continue
+        if not details:
+            return None
+        return render_multi_timeframe(details, market)
+
+    with ThreadPoolExecutor() as executor:
+        png = await loop.run_in_executor(executor, _build)
+
+    if png is None:
+        return {"error": f"{symbol} 차트 생성 실패"}
+    return Response(content=png, media_type="image/png")
 
 
 @app.get("/api/v1/symbols/us")
@@ -604,6 +834,30 @@ async def get_stock_rsi(
         return {"error": f"Failed to get RSI for {symbol}"}
 
     return result
+
+
+@app.get("/api/v1/market/indices")
+async def market_indices():
+    """KOSPI·KOSDAQ 마감 지수 조회."""
+    loop = asyncio.get_event_loop()
+    data = await loop.run_in_executor(None, stock_service.get_market_indices)
+    return data
+
+
+@app.get("/api/v1/market/us-indices")
+async def us_market_indices():
+    """S&P500·NASDAQ·Dow Jones 마감 지수 조회."""
+    loop = asyncio.get_event_loop()
+    data = await loop.run_in_executor(None, stock_service.get_us_market_indices)
+    return data
+
+
+@app.get("/api/v1/market/crypto")
+async def crypto_market():
+    """BTC·ETH·SOL·XRP·BNB 현재 가격·등락률 조회."""
+    loop = asyncio.get_event_loop()
+    data = await loop.run_in_executor(None, stock_service.get_crypto_market)
+    return data
 
 
 @app.get("/api/v1/dashboard/stream")

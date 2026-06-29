@@ -20,7 +20,7 @@ from pathlib import Path
 import requests
 import pytz
 from telethon import TelegramClient
-from telethon.tl.types import Channel, Chat
+from telethon.tl.types import Channel, Chat, MessageEntityUrl, MessageEntityTextUrl
 from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions, AssistantMessage, TextBlock
 
 ENV_PATH = Path(__file__).parent / ".env"
@@ -41,7 +41,7 @@ def _load_channels() -> list[str]:
     return [c.strip() for c in raw.split(",") if c.strip()]
 
 
-async def collect_all_messages(channels: list[str]) -> list[str]:
+async def collect_all_messages(channels: list[str], per_channel: int = 25) -> list[str]:
     """모든 채널 메시지를 시간순으로 합쳐서 반환."""
     api_id = int(os.environ.get("TELEGRAM_API_ID", "0"))
     api_hash = os.environ.get("TELEGRAM_API_HASH", "")
@@ -72,15 +72,31 @@ async def collect_all_messages(channels: list[str]) -> list[str]:
 
             count = 0
             try:
-                async for msg in client.iter_messages(entity, limit=100):
+                async for msg in client.iter_messages(entity, limit=per_channel * 3):
                     if not msg.date:
                         continue
                     msg_dt = msg.date if msg.date.tzinfo else msg.date.replace(tzinfo=timezone.utc)
                     if msg_dt < cutoff:
                         break
                     if msg.text and msg.text.strip():
-                        all_messages.append(msg.text.strip())
+                        text = msg.text.strip()
+                        # 엔티티에서 URL 추출 (텍스트에 없는 하이퍼링크)
+                        if msg.entities:
+                            extra_urls = []
+                            for ent in msg.entities:
+                                if isinstance(ent, MessageEntityUrl):
+                                    url = msg.text[ent.offset:ent.offset + ent.length]
+                                    if url not in text:
+                                        extra_urls.append(url)
+                                elif isinstance(ent, MessageEntityTextUrl):
+                                    if ent.url not in text:
+                                        extra_urls.append(ent.url)
+                            if extra_urls:
+                                text += "\n" + " ".join(extra_urls)
+                        all_messages.append(text)
                         count += 1
+                        if count >= per_channel:
+                            break
             except Exception as e:
                 print(f"  ⚠️  '{name}' 수집 실패: {e}", file=sys.stderr)
             if count:
@@ -125,6 +141,7 @@ async def summarize_topic(all_messages: list[str], topic: str, emoji: str, date_
         f"  (이 두 줄만 고정, 나머지는 아래 형식)\n"
         f"- 빈 줄 하나 후 불릿 포인트(•)로 핵심 5~7개\n"
         f"- *별표*로 핵심 수치·종목·코인명 강조\n"
+        f"- 메시지에 URL이 포함돼 있으면 관련 불릿 끝에 [링크](url) 형식으로 추가\n"
         f"- 표(table) 절대 금지, 마크다운 헤더(#) 금지\n"
         f"- 모바일 한 줄 너비 준수\n"
         f"- 해당 토픽 내용이 없으면 '• 관련 소식 없음' 한 줄\n\n"

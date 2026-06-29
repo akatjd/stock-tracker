@@ -153,7 +153,10 @@ async def get_news(args):
         lines = [f"{d.get('name', args['symbol'])} 최신 뉴스 ({len(news)}건):"]
         for n in news:
             pub = (n.get("pubDate") or "")[:16]
+            link = n.get("link", "")
             lines.append(f"  [{pub}] {n.get('title', '')} — {n.get('publisher', '')}")
+            if link:
+                lines.append(f"    URL: {link}")
         return _ok("\n".join(lines))
     except Exception as e:
         return _err(str(e))
@@ -414,18 +417,112 @@ async def screen_quality_oversold(args):
         return _err(str(e))
 
 
+@tool("get_market_index", "KOSPI·KOSDAQ 오늘 마감 지수 조회 (등락·고저·거래량)", {})
+async def get_market_index(args):
+    try:
+        r = requests.get(f"{BASE_URL}/market/indices", timeout=15)
+        data = r.json()
+        if not data:
+            return _err("지수 데이터 없음")
+        lines = ["오늘 국내 증시 마감:"]
+        for name, d in data.items():
+            if "error" in d:
+                lines.append(f"  {name}: 조회 실패 ({d['error']})")
+                continue
+            arrow = "▲" if d["change"] >= 0 else "▼"
+            sign  = "+" if d["change_pct"] >= 0 else ""
+            lines.append(
+                f"  {name}: {d['close']:,.2f}pt  "
+                f"{arrow}{abs(d['change']):,.2f}pt ({sign}{d['change_pct']:.2f}%)  "
+                f"고{d['high']:,.2f} / 저{d['low']:,.2f}"
+            )
+        return _ok("\n".join(lines))
+    except Exception as e:
+        return _err(str(e))
+
+
+@tool("get_us_market_index", "S&P500·NASDAQ·Dow Jones 오늘 마감 지수 조회", {})
+async def get_us_market_index(args):
+    try:
+        r = requests.get(f"{BASE_URL}/market/us-indices", timeout=15)
+        data = r.json()
+        if not data:
+            return _err("미국 지수 데이터 없음")
+        lines = ["오늘 미국 증시 마감:"]
+        for name, d in data.items():
+            if "error" in d:
+                lines.append(f"  {name}: 조회 실패 ({d['error']})")
+                continue
+            arrow = "▲" if d["change"] >= 0 else "▼"
+            sign  = "+" if d["change_pct"] >= 0 else ""
+            lines.append(
+                f"  {name}: {d['close']:,.2f}pt  "
+                f"{arrow}{abs(d['change']):,.2f}pt ({sign}{d['change_pct']:.2f}%)"
+            )
+        return _ok("\n".join(lines))
+    except Exception as e:
+        return _err(str(e))
+
+
+@tool("get_crypto_market", "BTC·ETH·SOL·XRP·BNB 현재 가격·등락률 조회", {})
+async def get_crypto_market(args):
+    try:
+        r = requests.get(f"{BASE_URL}/market/crypto", timeout=15)
+        data = r.json()
+        if not data:
+            return _err("암호화폐 데이터 없음")
+        lines = ["오늘 암호화폐 시세:"]
+        for name, d in data.items():
+            if "error" in d:
+                lines.append(f"  {name}: 조회 실패")
+                continue
+            arrow = "▲" if d["change"] >= 0 else "▼"
+            sign  = "+" if d["change_pct"] >= 0 else ""
+            lines.append(
+                f"  {name}: ${d['price']:,.2f}  "
+                f"{arrow}{abs(d['change']):,.2f} ({sign}{d['change_pct']:.2f}%)"
+            )
+        return _ok("\n".join(lines))
+    except Exception as e:
+        return _err(str(e))
+
+
+@tool("get_fear_greed_index", "암호화폐 공포·탐욕 지수 조회 (0=극도공포, 100=극도탐욕, Alternative.me)", {})
+async def get_fear_greed_index(args):
+    try:
+        r = requests.get("https://api.alternative.me/fng/", timeout=10)
+        entry = r.json()["data"][0]
+        value = int(entry["value"])
+        label_en = entry["value_classification"]
+        labels_kr = {
+            "Extreme Fear":  "극도의 공포",
+            "Fear":          "공포",
+            "Neutral":       "중립",
+            "Greed":         "탐욕",
+            "Extreme Greed": "극도의 탐욕",
+        }
+        label_kr = labels_kr.get(label_en, label_en)
+        if value <= 25:
+            hint = " → 역발상 매수 고려 구간"
+        elif value >= 75:
+            hint = " → 과열 주의, 분할 익절 고려"
+        else:
+            hint = ""
+        return _ok(f"암호화폐 공포·탐욕 지수: {value} ({label_kr}){hint}")
+    except Exception as e:
+        return _err(str(e))
+
+
 # ── MCP 서버 등록 ─────────────────────────────────────────────────────────────
 
 ALL_TOOLS = [
     get_stock_rsi, scan_oversold, search_stock, run_backtest, get_news, get_financials,
     compare_stocks, compare_strategies, correlation, momentum_rank, screen_quality_oversold,
+    get_market_index, get_us_market_index, get_crypto_market, get_fear_greed_index,
 ]
 
 quant_mcp = create_sdk_mcp_server(name="quant", version="1.0.0", tools=ALL_TOOLS)
 
-# Claude Code의 allowed_tools 화이트리스트용 — "mcp__{server}__{tool}" 포맷
-ALLOWED_TOOL_NAMES = [f"mcp__quant__{t.name if hasattr(t, 'name') else t.__name__}" for t in ALL_TOOLS]
-# 위 추출은 SDK 내부 구조 의존 — 안전하게 명시적으로:
 ALLOWED_TOOL_NAMES = [
     "mcp__quant__get_stock_rsi",
     "mcp__quant__scan_oversold",
@@ -438,4 +535,8 @@ ALLOWED_TOOL_NAMES = [
     "mcp__quant__correlation",
     "mcp__quant__momentum_rank",
     "mcp__quant__screen_quality_oversold",
+    "mcp__quant__get_market_index",
+    "mcp__quant__get_us_market_index",
+    "mcp__quant__get_crypto_market",
+    "mcp__quant__get_fear_greed_index",
 ]
