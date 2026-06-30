@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.stock.krmorning</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/kms/Documents/claude/stock-tracker/agent/.venv/bin/python</string>
+        <string>-u</string>
+        <string>/Users/kms/Documents/claude/stock-tracker/agent/kr_intraday.py</string>
+        <string>--session</string>
+        <string>morning</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/kms/Documents/claude/stock-tracker/agent</string>
+
+    <!-- 매일 12:30 KST 오전장 이슈 정리 (주말은 스크립트에서 스킵) -->
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>12</integer>
+        <key>Minute</key>
+        <integer>30</integer>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <false/>
+
+    <key>StandardOutPath</key>
+    <string>/tmp/stock-krmorning.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/stock-krmorning.err</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <key>HOME</key>
+        <string>/Users/kms</string>
+    </dict>
+</dict>
+</plist>

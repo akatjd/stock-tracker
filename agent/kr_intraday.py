@@ -1,0 +1,220 @@
+"""
+국내 증시 인트라데이 이슈 정리 푸시 (텔레그램).
+
+  · 오전(12:30): 오전장 이슈 정리
+  · 오후(16:00): 오후장 마감 이슈 정리
+
+데이터: 지수(KOSPI/KOSDAQ) + 시총 100위 ±3% 급등락 + 텔레그램 채널 메시지
+요약: Claude (도구 없이 제공 데이터만) → 간결한 텔레그램 메시지
+대상 봇: BRIEFING_BOT_TOKEN (없으면 TELEGRAM_BOT_TOKEN)
+
+실행:
+  .venv/bin/python kr_intraday.py --session morning
+  .venv/bin/python kr_intraday.py --session afternoon --no-send
+"""
+
+import argparse
+import asyncio
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import requests
+import pytz
+
+from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions, AssistantMessage, TextBlock
+from morning_briefing import collect_all_messages
+
+ENV_PATH = Path(__file__).parent / ".env"
+if ENV_PATH.exists():
+    for line in ENV_PATH.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+KST = pytz.timezone("Asia/Seoul")
+BASE_URL = "http://localhost:8001/api/v1"
+
+
+def _bot_creds() -> tuple[str | None, str | None]:
+    token = os.environ.get("BRIEFING_BOT_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN")
+    chat_id = os.environ.get("BRIEFING_CHAT_ID") or os.environ.get("TELEGRAM_CHAT_ID")
+    return token, chat_id
+
+
+def _load_channels() -> list[str]:
+    raw = os.environ.get("KOSPI_CHANNELS") or os.environ.get("MONITOR_CHANNELS", "")
+    return [c.strip() for c in raw.split(",") if c.strip()]
+
+
+def fetch_index(symbol: str, market: str) -> dict | None:
+    try:
+        r = requests.get(f"{BASE_URL}/stock/detail/{symbol}",
+                         params={"market": market, "period": "1mo", "interval": "1d"}, timeout=20)
+        d = r.json()
+        return None if "error" in d else d
+    except Exception:
+        return None
+
+
+def fetch_movers() -> tuple[str | None, list[dict]]:
+    try:
+        r = requests.get(f"{BASE_URL}/stocks/top-kr-change",
+                         params={"limit": 100, "change_threshold": 3.0}, timeout=60)
+        d = r.json()
+        return d.get("as_of"), sorted(d.get("stocks", []), key=lambda s: s["change_pct"], reverse=True)
+    except Exception:
+        return None, []
+
+
+def _send(text: str, token: str, chat_id: str) -> bool:
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    ok = True
+    for cid in chat_id.split(","):
+        cid = cid.strip()
+        if not cid:
+            continue
+        for i in range(0, len(text), 3800):
+            r = requests.post(url, data={"chat_id": cid, "text": text[i:i + 3800],
+                                         "disable_web_page_preview": "true"})
+            if not r.ok:
+                print(f"❌ 전송 실패 ({cid}): {r.text}", file=sys.stderr)
+                ok = False
+    return ok
+
+
+def _build_prompt(session_label: str, idx_line: str, movers: list[dict], channel_ctx: str) -> str:
+    movers_txt = "\n".join(
+        f"- {s['name']} {s['change_pct']:+.1f}% ({s['price']:,.0f}원)" for s in movers[:25]
+    ) or "- 해당 없음"
+    return f"""오늘 {session_label} 국내 증시 이슈를 간결하게 정리해줘. 아래 제공 데이터만 사용하고 추측 금지.
+
+[지수]
+{idx_line}
+
+[시총 100위 중 전일 종가 대비 ±3% 급등락 종목]
+{movers_txt}
+
+[텔레그램 채널 메시지 — 오늘 많이 언급된 이슈 파악용]
+{channel_ctx[:4500]}
+
+[작성 규칙]
+- 텔레그램 메시지용, 700~1200자
+- 마크다운 헤더(#)·볼드(**) 금지, 이모지로 섹션 구분
+- 추측 금지, 제공 데이터 기반으로만
+- 아래 구조로 출력 (지수 줄은 넣지 마 — 헤더에서 따로 표시함)
+
+🔥 핵심 이슈
+채널에서 많이 다룬 이슈·테마 3~5개. 각 항목: 한 줄 요약 + → 한 줄 해석(왜 중요한지)
+
+📊 특징주
+급등락 종목 중 대표 3~5개를 골라 한 줄 이유 (예: 'OO +12% — 수주 공시 기대')
+
+💬 한줄 코멘트
+{session_label} 분위기 한 줄 (단정 종결어, 슬랭·댓글유도 금지)"""
+
+
+async def generate(session_label: str, idx_line: str, movers: list[dict], channel_ctx: str) -> str:
+    options = ClaudeAgentOptions(permission_mode="bypassPermissions", max_turns=3)
+    prompt = _build_prompt(session_label, idx_line, movers, channel_ctx)
+    chunks = []
+    async with ClaudeSDKClient(options=options) as client:
+        await client.query(prompt)
+        async for msg in client.receive_response():
+            if isinstance(msg, AssistantMessage):
+                for b in msg.content:
+                    if isinstance(b, TextBlock):
+                        chunks.append(b.text)
+    text = "".join(chunks).strip()
+    for marker in ["🔥", "📊", "💬"]:
+        i = text.find(marker)
+        if i >= 0:
+            return text[i:]
+    return text
+
+
+async def run(session: str, send: bool = True) -> int:
+    now = datetime.now(KST)
+    today = now.strftime("%Y-%m-%d")
+    if now.weekday() >= 5:
+        print("주말 — 건너뜀", flush=True)
+        return 0
+
+    label, emoji = ("오전장", "🌅") if session == "morning" else ("오후장 마감", "🌆")
+    print(f"{emoji} {label} 이슈 정리 시작 ({now.strftime('%H:%M')})", flush=True)
+
+    as_of, movers = fetch_movers()
+    if as_of and as_of != today:
+        print(f"시세 기준일 {as_of} ≠ 오늘 {today} (휴장) — 건너뜀", flush=True)
+        return 0
+
+    # 지수
+    idx_parts = []
+    for sym, mkt, name in (("^KS11", "KOSPI", "KOSPI"), ("^KQ11", "KOSDAQ", "KOSDAQ")):
+        d = fetch_index(sym, mkt)
+        if d and d.get("change_percent") is not None:
+            c = d["change_percent"]
+            v = d.get("current_price")
+            vs = f"{v:,.2f} " if v else ""
+            idx_parts.append(f"{name} {vs}{'▲' if c >= 0 else '▼'}{abs(c):.2f}%")
+    idx_line = "  ·  ".join(idx_parts) if idx_parts else "지수 조회 실패"
+
+    print("📡 채널 메시지 수집 중...", flush=True)
+    channel_ctx = ""
+    channels = _load_channels()
+    if channels:
+        try:
+            msgs = await asyncio.wait_for(collect_all_messages(channels), timeout=90)
+            channel_ctx = "\n---\n".join(msgs[:80])
+            print(f"  📥 {len(msgs)}개 수집", flush=True)
+        except Exception as e:
+            print(f"  ⚠️ 채널 수집 실패: {e}", flush=True)
+
+    print("🤖 이슈 정리 생성 중...", flush=True)
+    try:
+        body = await asyncio.wait_for(generate(label, idx_line, movers, channel_ctx), timeout=300)
+    except asyncio.TimeoutError:
+        print("❌ 생성 시간 초과(5분)", file=sys.stderr, flush=True)
+        return 1
+    if not body.strip():
+        print("❌ 빈 응답", file=sys.stderr, flush=True)
+        return 1
+
+    up = sum(1 for s in movers if s["change_pct"] > 0)
+    down = len(movers) - up
+    header = (
+        f"{emoji} {label} 국내증시 이슈 정리 ({now.strftime('%m/%d %H:%M')})\n"
+        f"📈 {idx_line}\n"
+        f"📊 시총100위 ±3%: 🚀{up} 💥{down}\n"
+        f"━━━━━━━━━━━━━━"
+    )
+    msg = f"{header}\n{body}"
+
+    if not send:
+        print("\n--- 미리보기 ---\n" + msg)
+        return 0
+
+    token, chat_id = _bot_creds()
+    if not token or not chat_id:
+        print("⚠️ 텔레그램 환경변수 없음", flush=True)
+        print(msg)
+        return 0
+    print("📤 전송 중...", flush=True)
+    _send(msg, token, chat_id)
+    print("✅ 전송 완료", flush=True)
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--session", choices=["morning", "afternoon"], required=True)
+    p.add_argument("--no-send", action="store_true")
+    args = p.parse_args()
+    sys.exit(asyncio.run(run(args.session, send=not args.no_send)))
+
+
+if __name__ == "__main__":
+    main()

@@ -47,11 +47,11 @@ COOLDOWN_HOURS = 24
 COOLDOWN_SURGE_HOURS = 4  # 급등락 알림 쿨다운
 
 # 급등락 자동 감시 목록 (watchlist.json 에 없어도 항상 체크)
+# 국내 급등락은 시총 100위 배치(매시간 다이제스트)로만 발송하므로
+# 여기엔 해외 자산만 둔다. (국내 지수·개별 종목 개별 surge 비활성)
 _AUTO_SURGE = [
     {"symbol": "BTC-USD", "market": "NASDAQ", "name": "비트코인", "change_pct_alert": 5.0},
     {"symbol": "ETH-USD", "market": "NASDAQ", "name": "이더리움", "change_pct_alert": 6.0},
-    {"symbol": "^KS11",   "market": "KOSPI",  "name": "KOSPI",   "change_pct_alert": 2.0},
-    {"symbol": "^KQ11",   "market": "KOSDAQ", "name": "KOSDAQ",  "change_pct_alert": 2.5},
     {"symbol": "^GSPC",   "market": "NASDAQ", "name": "S&P500",  "change_pct_alert": 2.0},
     {"symbol": "^IXIC",   "market": "NASDAQ", "name": "NASDAQ",  "change_pct_alert": 2.5},
 ]
@@ -222,25 +222,16 @@ def check_item(item: dict, state: dict, token: str, chat_ids: list[str], test_mo
     if test_mode:
         return
 
-    # ── 급등락 알림 ─────────────────────────────────────
+    # ── 급등락 알림 (해외 자산만 — 국내는 시총 100위 배치로 일괄 처리) ──
     surge_threshold = item.get("change_pct_alert")
-    if surge_threshold and price is not None:
-        # 국내 자산: 시세 기준일이 오늘이 아니면(주말·장전·휴장) 급등락 스킵 — 전날 데이터 오인 방지
-        skip_surge = False
-        if _is_kr_asset(symbol, market):
-            today = datetime.now(KST).strftime("%Y-%m-%d")
-            as_of = _data_as_of(data)
-            if as_of and as_of != today:
-                skip_surge = True
-                print(f"  ⏭️  {name} 급등락 스킵 — 시세 기준일 {as_of} ≠ 오늘 {today}")
-        if not skip_surge:
-            key_surge = f"{symbol}_surge"
-            if abs(change) >= surge_threshold and should_surge_alert(state, key_surge, change):
-                msg = build_surge_message(item, data, change)
-                send_telegram(msg, token, chat_ids)
-                mark_surge_alerted(state, key_surge, change)
-                direction = "급등" if change > 0 else "급락"
-                print(f"  🚨 급등락 알림: {name} {change:+.1f}% {direction}")
+    if surge_threshold and price is not None and not _is_kr_asset(symbol, market):
+        key_surge = f"{symbol}_surge"
+        if abs(change) >= surge_threshold and should_surge_alert(state, key_surge, change):
+            msg = build_surge_message(item, data, change)
+            send_telegram(msg, token, chat_ids)
+            mark_surge_alerted(state, key_surge, change)
+            direction = "급등" if change > 0 else "급락"
+            print(f"  🚨 급등락 알림: {name} {change:+.1f}% {direction}")
 
     # ── RSI·목표가 알림 ──────────────────────────────────
     triggered = []
@@ -300,42 +291,38 @@ def check_top_kr_surge(state: dict, token: str, chat_ids: list[str]) -> None:
         print(f"  ⏭️  시총 100위 스킵 — 시세 기준일 {as_of} ≠ 오늘 {today} (전날/휴장 데이터)")
         return
 
-    stocks = data.get("stocks", [])
-    print(f"  📊 시총 100위 급등락 후보: {len(stocks)}개 (±{threshold}% 이상)")
+    stocks = sorted(data.get("stocks", []), key=lambda s: s["change_pct"], reverse=True)
 
-    # 구간(band)이 바뀐 종목만 추려서 한 통에 모아 발송
-    alerts = []  # (change, line, key)
-    for s in stocks:
-        symbol = s["symbol"]
-        name = s["name"]
-        change = s["change_pct"]
-        price = s["price"]
-        key = f"{symbol}_top100_surge"
-        if not should_surge_alert(state, key, change):
-            continue
-        emoji = "🚀" if change > 0 else "💥"
-        line = f"{emoji} {name}  {price:,.0f}원  {change:+.1f}%"
-        alerts.append((change, line, key))
-
-    if not alerts:
+    # 매시간 다이제스트: 전일 종가 대비 ±3% 발생 종목 전체를 정리해 발송 (구간 dedup 없음)
+    if not stocks:
+        print(f"  📊 시총 100위 ±{threshold:.0f}% 해당 종목 없음 — 발송 건너뜀")
         return
 
-    # 급등 → 급락 순, 변동폭 큰 순으로 정렬
-    alerts.sort(key=lambda a: a[0], reverse=True)
+    up_cnt = sum(1 for s in stocks if s["change_pct"] > 0)
+    down_cnt = len(stocks) - up_cnt
+    now_hm = datetime.now(KST).strftime("%H:%M")
 
-    up_cnt = sum(1 for c, _, _ in alerts if c > 0)
-    down_cnt = len(alerts) - up_cnt
+    # 지수 등락률 한 줄 (별도 푸시 없이 헤더에 포함)
+    idx_parts = []
+    for sym, mkt, label in (("^KS11", "KOSPI", "KOSPI"), ("^KQ11", "KOSDAQ", "KOSDAQ")):
+        idata = get_stock_data(sym, mkt)
+        if idata and idata.get("change_percent") is not None:
+            c = idata["change_percent"]
+            idx_parts.append(f"{label} {'▲' if c >= 0 else '▼'}{abs(c):.2f}%")
+    idx_line = ("📈 " + "  ·  ".join(idx_parts) + "\n") if idx_parts else ""
+
     header = (
-        f"📊 *시총 100위 급등락* (±{threshold:.0f}% 이상)\n"
-        f"🚀 급등 {up_cnt} · 💥 급락 {down_cnt}\n"
+        f"📊 *시총 100위 급등락* (전일 종가 대비 ±{threshold:.0f}%)\n"
+        f"{idx_line}"
+        f"🕐 {now_hm} 기준 · 🚀 급등 {up_cnt} · 💥 급락 {down_cnt}\n"
         f"━━━━━━━━━━━━━━"
     )
-    body = "\n".join(line for _, line, _ in alerts)
+    body = "\n".join(
+        f"{'🚀' if s['change_pct'] > 0 else '💥'} {s['name']}  {s['price']:,.0f}원  {s['change_pct']:+.1f}%"
+        for s in stocks
+    )
     send_telegram(f"{header}\n{body}", token, chat_ids)
-
-    # 발송 성공 후 구간 기록
-    for change, _, key in alerts:
-        mark_surge_alerted(state, key, change)
+    print(f"  📤 시총 100위 다이제스트 발송: {len(stocks)}건 ({now_hm})")
     print(f"  🚨 시총 100위 알림 {len(alerts)}건 모아서 발송")
 
 
