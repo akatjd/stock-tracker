@@ -25,6 +25,7 @@ import pytz
 from claude_agent_sdk import ClaudeSDKClient, AssistantMessage, TextBlock
 from claude_agent import build_options
 from morning_briefing import collect_all_messages
+import crypto_signals
 
 ENV_PATH = Path(__file__).parent / ".env"
 if ENV_PATH.exists():
@@ -66,10 +67,17 @@ async def get_channel_context() -> tuple[str, list[str]]:
     return "", []
 
 
-def _build_prompt(date_str: str, channel_ctx: str, channels: list[str]) -> str:
+def _build_prompt(date_str: str, channel_ctx: str, channels: list[str], signals_block: str = "") -> str:
     ch_names = ", ".join(channels) if channels else "없음"
     short_date = date_str[:10][2:].replace("-", ".") + "."
     fixed_title = f"[잡다한정보들] 암호화폐 이슈 정리 {short_date}"
+
+    sig_block = (
+        f"\n\n━━━━━━━━━━━━━━━━━━\n"
+        f"[🚀 핫·신규·밈 시그널 — 실시간 수집 데이터]\n"
+        f"{signals_block}\n"
+        f"(이 데이터를 아래 '🚀 핫·신규·밈 코인' 섹션 작성에 그대로 활용. 수치 인용, 추측 금지)"
+    ) if signals_block else ""
 
     if channel_ctx:
         ch_block = (
@@ -167,6 +175,16 @@ ETH $X,XXX (▲/▼X.XX, +X.XX%)
 
 ━━━━━━━━━━━━━━━━━━
 
+🚀 핫·신규·밈 코인
+[🚀 핫·신규·밈 시그널] 데이터를 바탕으로 정리. 시그널 데이터가 없으면 이 섹션 전체를 생략할 것.
+🔥 트렌딩(검색 급상승): 종목 3~5개 + 한 줄 해석
+🐸 밈 무버: 급등 밈 2~4개 + 한 줄
+📈 거래량 동반 급등 알트: 2~4개 (거래량 동반이라 신뢰도 ↑)
+🆕 신규 상장(업비트): 종목명 나열 + 한 줄 코멘트 (한국 수급 촉매)
+규칙: 제공 데이터·수치만 사용(추측 금지), 각 줄 간결하게, 신규/밈은 "과열·고변동 주의" 한마디 포함
+
+━━━━━━━━━━━━━━━━━━
+
 ⭐ 오늘의 주목 코인
 채널·뉴스에서 주목받은 코인 4~5개 (BTC·ETH 포함 필수). 각 항목 형식:
 
@@ -196,13 +214,17 @@ ETH $X,XXX (▲/▼X.XX, +X.XX%)
 ━━━━━━━━━━━━━━━━━━
 
 ⚠️ 본 글은 단순 시장 정보 정리 목적이며, 특정 코인에 대한 투자 추천이나 매수·매도 권유가 아닙니다. 투자 판단과 책임은 본인에게 있습니다.
-{ch_block}
+{ch_block}{sig_block}
 
 반드시 도구 호출로 실제 수치를 확인할 것. 추측 절대 금지."""
 
 
 async def generate_blog(date_str: str, channel_ctx: str, channels: list[str]) -> tuple[str, int]:
-    prompt = _build_prompt(date_str, channel_ctx, channels)
+    try:
+        signals_block = crypto_signals.signals_context()
+    except Exception:
+        signals_block = ""
+    prompt = _build_prompt(date_str, channel_ctx, channels, signals_block)
     options = build_options(model="sonnet")
     chunks, tool_count = [], 0
 

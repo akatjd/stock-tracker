@@ -414,7 +414,7 @@ async def top_kr_change(
         try:
             data = yf.download(
                 symbols,
-                period="2d",
+                period="7d",   # 넉넉히 받아 마지막 2개 유효 종가로 계산 (2d는 날짜전환·지연 시 종목 대량 탈락)
                 interval="1d",
                 progress=False,
                 auto_adjust=True,
