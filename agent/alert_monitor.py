@@ -270,8 +270,8 @@ def is_kr_market_hours() -> bool:
     return 8 <= now.hour < 18
 
 
-def check_top_kr_surge(state: dict, token: str, chat_ids: list[str]) -> None:
-    """시총 100위 국내 종목 급등락 배치 체크 (장중에만 실행)."""
+def check_top_kr_surge(state: dict, token: str, chat_ids: list[str], closing: bool = False) -> None:
+    """시총 100위 국내 종목 급등락 다이제스트. closing=True면 종가 기준 라벨."""
     threshold = 3.0  # ±3% 이상
     try:
         r = requests.get(
@@ -311,10 +311,12 @@ def check_top_kr_surge(state: dict, token: str, chat_ids: list[str]) -> None:
             idx_parts.append(f"{label} {'▲' if c >= 0 else '▼'}{abs(c):.2f}%")
     idx_line = ("📈 " + "  ·  ".join(idx_parts) + "\n") if idx_parts else ""
 
+    basis = "종가 기준" if closing else "전일 종가 대비"
+    tag = " · 🔔 장마감" if closing else ""
     header = (
-        f"📊 *시총 100위 급등락* (전일 종가 대비 ±{threshold:.0f}%)\n"
+        f"📊 *시총 100위 급등락* ({basis} ±{threshold:.0f}%)\n"
         f"{idx_line}"
-        f"🕐 {now_hm} 기준 · 🚀 급등 {up_cnt} · 💥 급락 {down_cnt}\n"
+        f"🕐 {now_hm} 기준{tag} · 🚀 급등 {up_cnt} · 💥 급락 {down_cnt}\n"
         f"━━━━━━━━━━━━━━"
     )
     body = "\n".join(
@@ -323,7 +325,6 @@ def check_top_kr_surge(state: dict, token: str, chat_ids: list[str]) -> None:
     )
     send_telegram(f"{header}\n{body}", token, chat_ids)
     print(f"  📤 시총 100위 다이제스트 발송: {len(stocks)}건 ({now_hm})")
-    print(f"  🚨 시총 100위 알림 {len(alerts)}건 모아서 발송")
 
 
 def check_all(test_mode: bool = False) -> None:
@@ -353,21 +354,33 @@ def check_all(test_mode: bool = False) -> None:
     auto_items = [i for i in _AUTO_SURGE if i["symbol"] not in watchlist_symbols]
     all_items = watchlist + auto_items
 
-    in_kr_hours = is_kr_market_hours()
-    top100_label = " + 시총100위" if in_kr_hours else ""
-    print(f"🔍 알림 모니터 실행 ({now_str}) — 관심종목 {len(watchlist)}개 + 자동감시 {len(auto_items)}개{top100_label}")
+    print(f"🔍 알림 모니터 실행 ({now_str}) — 관심종목 {len(watchlist)}개 + 자동감시 {len(auto_items)}개")
 
     if not all_items:
         print("⚠️  감시 종목 없음")
         return
 
+    # 해외(미국·크립토) 급등락 + RSI·목표가 알림. 국내 시총100위 다이제스트는
+    # 별도 스케줄(--kr-surge, 09~15시 매시간 + 15:30 종가)로 분리됨.
     for item in all_items:
         check_item(item, state, token, chat_ids, test_mode)
 
-    # KST 08:00~18:00 → 시총 100위 장중 급등락 배치 체크
-    if in_kr_hours and not test_mode:
-        check_top_kr_surge(state, token, chat_ids)
+    save_state(state)
+    print("✅ 완료")
 
+
+def run_kr_surge(closing: bool = False) -> None:
+    """국내 시총 100위 급등락 다이제스트만 발송 (전용 스케줄용)."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    raw_ids = os.environ.get("TELEGRAM_CHAT_ID", "")
+    chat_ids = [c.strip() for c in raw_ids.split(",") if c.strip()]
+    if not token or not chat_ids:
+        print("❌ TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID 미설정", file=sys.stderr)
+        sys.exit(1)
+    now_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M")
+    print(f"📊 국내 시총100위 급등락 {'(종가)' if closing else '(장중)'} 실행 ({now_str})")
+    state = load_state()
+    check_top_kr_surge(state, token, chat_ids, closing=closing)
     save_state(state)
     print("✅ 완료")
 
@@ -375,8 +388,13 @@ def check_all(test_mode: bool = False) -> None:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--test", action="store_true", help="조건 무시, 현재 상태만 출력")
+    parser.add_argument("--kr-surge", action="store_true", help="국내 시총100위 급등락 다이제스트만 발송")
+    parser.add_argument("--close", action="store_true", help="종가 기준(장마감) 라벨로 발송")
     args = parser.parse_args()
-    check_all(test_mode=args.test)
+    if args.kr_surge:
+        run_kr_surge(closing=args.close)
+    else:
+        check_all(test_mode=args.test)
 
 
 if __name__ == "__main__":

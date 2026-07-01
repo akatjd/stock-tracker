@@ -40,9 +40,8 @@ BASE_URL = "http://localhost:8001/api/v1"
 
 
 def _bot_creds() -> tuple[str | None, str | None]:
-    token = os.environ.get("BRIEFING_BOT_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat_id = os.environ.get("BRIEFING_CHAT_ID") or os.environ.get("TELEGRAM_CHAT_ID")
-    return token, chat_id
+    # 오전/오후 인트라데이 정리는 기존 봇(급등락 알림과 동일)으로 발송
+    return os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
 
 
 def _load_channels() -> list[str]:
