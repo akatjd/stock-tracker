@@ -65,7 +65,28 @@ def _collect_drafts(directory: Path, since: datetime, until: datetime) -> str:
     return "\n\n---\n\n".join(texts)
 
 
-def _build_prompt(week_str: str, kr_ctx: str, us_ctx: str, crypto_ctx: str) -> str:
+def _load_prev_outlook() -> str:
+    """직전 주간 브리핑에서 '다음 주 주목 포인트' 섹션 본문 추출. 없으면 ""."""
+    today = datetime.now(KST).strftime("%Y-%m-%d")
+    files = [p for p in sorted(BLOG_DIR.glob("**/*.txt")) if p.stem[:10] < today]
+    if not files:
+        return ""
+    try:
+        text = files[-1].read_text(encoding="utf-8")
+    except Exception:
+        return ""
+    marker = "💬 다음 주 주목 포인트"
+    idx = text.find(marker)
+    if idx == -1:
+        return ""
+    seg = text[idx + len(marker):]
+    end = seg.find("━━")
+    if end != -1:
+        seg = seg[:end]
+    return seg.strip()[:1500]
+
+
+def _build_prompt(week_str: str, kr_ctx: str, us_ctx: str, crypto_ctx: str, prev_outlook: str = "") -> str:
     now_kst = datetime.now(KST)
     short_date = now_kst.strftime("%y.%m.%d.")
     fixed_title = f"[잡다한정보들] 주간 시장 이슈 정리 {short_date}"
@@ -87,10 +108,22 @@ def _build_prompt(week_str: str, kr_ctx: str, us_ctx: str, crypto_ctx: str) -> s
         "도구를 호출해 지수 데이터를 확인하고 작성할 것."
     )
 
+    prev_block = (
+        f"\n[지난주 브리핑에서 제시했던 '다음 주 주목 포인트']\n{prev_outlook}\n"
+    ) if prev_outlook else ""
+    review_section = ("""🔍 지난주 전망 복기
+지난주 브리핑의 주목 포인트가 실제로 어떻게 됐는지 항목별 평가
+✅ 맞음 / ❌ 빗나감 / ➖ 확인 불가·아직 진행 중
+각 항목 한 줄: 전망 요약 → 실제 결과 (일별 요약에 근거한 사실만, 추측 금지)
+
+━━━━━━━━━━━━━━━━━━
+
+""") if prev_outlook else ""
+
     return f"""지난 한 주({week_str}) 시장 주간 요약 블로그 초안을 작성해줘.
 
 {data_instruction}
-
+{prev_block}
 {'━━━━━━━━━━━━━━━━━━' if has_context else ''}
 {context_block}
 {'━━━━━━━━━━━━━━━━━━' if has_context else ''}
@@ -140,7 +173,7 @@ BTC    시작 $XX,XXX → 마감 $XX,XXX (주간 +X.XX%)
 
 ━━━━━━━━━━━━━━━━━━
 
-💬 다음 주 주목 포인트
+{review_section}💬 다음 주 주목 포인트
 다음 주 시장에서 체크해야 할 이벤트·변수 3~4개
 
 ━━━━━━━━━━━━━━━━━━
@@ -153,8 +186,8 @@ BTC    시작 $XX,XXX → 마감 $XX,XXX (주간 +X.XX%)
 ⚠️ 본 글은 단순 시장 정보 정리 목적이며, 특정 종목·코인에 대한 투자 추천이나 매수·매도 권유가 아닙니다. 투자 판단과 책임은 본인에게 있습니다."""
 
 
-async def generate_blog(week_str: str, kr_ctx: str, us_ctx: str, crypto_ctx: str) -> tuple[str, int]:
-    prompt = _build_prompt(week_str, kr_ctx, us_ctx, crypto_ctx)
+async def generate_blog(week_str: str, kr_ctx: str, us_ctx: str, crypto_ctx: str, prev_outlook: str = "") -> tuple[str, int]:
+    prompt = _build_prompt(week_str, kr_ctx, us_ctx, crypto_ctx, prev_outlook)
     options = build_options(model="sonnet")
     chunks, tool_count = [], 0
 
@@ -244,10 +277,13 @@ async def main():
     total = sum(1 for c in [kr_ctx, us_ctx, crypto_ctx] if c)
     print(f"  → {total}개 카테고리 초안 수집됨", flush=True)
 
+    prev_outlook = _load_prev_outlook()
+    print(f"🔍 지난주 전망 복기: {'있음' if prev_outlook else '이전 브리핑 없음 — 생략'}", flush=True)
+
     print("🤖 주간 블로그 초안 생성 중...", flush=True)
     try:
         blog_text, tool_count = await asyncio.wait_for(
-            generate_blog(week_str, kr_ctx, us_ctx, crypto_ctx), timeout=540
+            generate_blog(week_str, kr_ctx, us_ctx, crypto_ctx, prev_outlook), timeout=540
         )
     except asyncio.TimeoutError:
         print("❌ 생성 시간 초과(9분) — 중단", file=sys.stderr, flush=True)

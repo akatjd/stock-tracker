@@ -46,7 +46,16 @@ async def stream_chat(message: str, model: str = "sonnet") -> AsyncGenerator[dic
         async with ClaudeSDKClient(options=options) as client:
             await client.query(message)
 
-            async for msg in client.receive_response():
+            # CLI 스트림이 멈추면(한도·네트워크) 요청이 영원히 매달림 → 메시지 간 idle 제한
+            stream = client.receive_response().__aiter__()
+            while True:
+                try:
+                    msg = await asyncio.wait_for(stream.__anext__(), timeout=240)
+                except StopAsyncIteration:
+                    break
+                except asyncio.TimeoutError:
+                    yield {"type": "error", "message": "응답 스트림이 4분간 멈춰 중단했습니다. 다시 시도해주세요."}
+                    return
                 if isinstance(msg, AssistantMessage):
                     for block in msg.content:
                         # 텍스트 블록

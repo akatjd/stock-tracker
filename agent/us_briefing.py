@@ -23,7 +23,7 @@ import pytz
 
 from claude_agent_sdk import ClaudeSDKClient, AssistantMessage, TextBlock
 from claude_agent import build_options
-from morning_briefing import collect_all_messages
+from morning_briefing import collect_all_messages, dedup_messages
 
 ENV_PATH = Path(__file__).parent / ".env"
 if ENV_PATH.exists():
@@ -58,8 +58,9 @@ async def get_channel_context() -> tuple[str, list[str]]:
     try:
         msgs = await asyncio.wait_for(collect_all_messages(channels), timeout=90)
         if msgs:
-            print(f"  📥 채널 메시지 {len(msgs)}개 수집 ({', '.join(channels)})", flush=True)
-            return "\n---\n".join(msgs[:80]), channels
+            uniq = dedup_messages(msgs)
+            print(f"  📥 채널 메시지 {len(msgs)}개 수집 → 중복 제거 후 {len(uniq)}개 ({', '.join(channels)})", flush=True)
+            return "\n---\n".join(uniq[:120]), channels
     except Exception as e:
         print(f"  ⚠️ 채널 수집 실패 (주식 데이터만 진행): {e}", file=sys.stderr, flush=True)
     return "", []
@@ -76,8 +77,10 @@ def _build_prompt(date_str: str, channel_ctx: str, channels: list[str]) -> str:
             f"[📡 오늘 채널 메시지 — {ch_names}]\n"
             f"아래는 미국 증시 관련 채널 원문 메시지다.\n"
             f"어떤 종목·섹터·이슈가 가장 많이 언급됐는지 파악하고,\n"
-            f"URL이 포함된 내용은 출처 링크를 그대로 가져올 것.\n\n"
-            f"{channel_ctx[:5000]}"
+            f"URL이 포함된 내용은 출처 링크를 그대로 가져올 것.\n"
+            f"특정 종목·섹터가 급등락했다면 채널 메시지 전체를 교차 참조해\n"
+            f"원인이 된 뉴스·발언·수급 이벤트를 반드시 찾아 연결할 것.\n\n"
+            f"{channel_ctx[:12000]}"
         )
         step4 = (
             "4. 채널 메시지 분석:\n"

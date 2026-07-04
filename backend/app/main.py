@@ -470,6 +470,82 @@ async def top_kr_change(
     return {"as_of": as_of, "count": len(results), "stocks": results}
 
 
+@app.get("/api/v1/stocks/news-headlines")
+async def news_headlines(
+    codes: str = Query(..., description="쉼표 구분 6자리 종목코드 목록"),
+    limit: int = Query(1, description="종목당 헤드라인 수", ge=1, le=3),
+):
+    """
+    국내 종목 최신 뉴스 헤드라인 배치 조회 (네이버 금융).
+    alert_monitor 종가 다이제스트의 '급등락 이유 한 줄'용.
+    """
+    code_list = [c.strip() for c in codes.split(",") if c.strip()][:40]
+    loop = asyncio.get_event_loop()
+
+    def _one(code: str) -> tuple[str, list]:
+        try:
+            items = stock_service.get_naver_news(code, limit=limit)
+            return code, [{"title": n.get("title", ""), "link": n.get("link", "")} for n in items]
+        except Exception:
+            return code, []
+
+    def _fetch():
+        out = {}
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            for code, items in ex.map(_one, code_list):
+                out[code] = items
+        return out
+
+    headlines = await loop.run_in_executor(None, _fetch)
+    return {"count": len(headlines), "headlines": headlines}
+
+
+@app.get("/api/v1/stocks/earnings-calendar")
+async def earnings_calendar(
+    symbols: str = Query(..., description="쉼표 구분 미국 티커 목록"),
+    days: int = Query(7, description="오늘부터 N일 이내 실적만 반환", ge=1, le=30),
+):
+    """
+    미국 종목 실적 발표 예정일 배치 조회 (yfinance).
+    프리마켓 브리핑의 예정 이벤트 캘린더용.
+    """
+    import yfinance as yf
+    from datetime import date, timedelta, datetime as dt
+
+    syms = [s.strip().upper() for s in symbols.split(",") if s.strip()][:30]
+    today = date.today()
+    until = today + timedelta(days=days)
+    loop = asyncio.get_event_loop()
+
+    def _one(sym: str):
+        try:
+            cal = yf.Ticker(sym).calendar
+            dates = []
+            if isinstance(cal, dict):
+                dates = cal.get("Earnings Date") or []
+            elif cal is not None and hasattr(cal, "loc"):  # 구버전: DataFrame
+                dates = list(cal.loc["Earnings Date"]) if "Earnings Date" in cal.index else []
+            for d in dates:
+                d = d.date() if isinstance(d, dt) else d
+                if today <= d <= until:
+                    return {"symbol": sym, "date": d.isoformat()}
+        except Exception:
+            pass
+        return None
+
+    def _fetch():
+        out = []
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for res in ex.map(_one, syms):
+                if res:
+                    out.append(res)
+        out.sort(key=lambda x: x["date"])
+        return out
+
+    results = await loop.run_in_executor(None, _fetch)
+    return {"as_of": today.isoformat(), "days": days, "earnings": results}
+
+
 # KSIC 세분류(Industry) → 넓은 섹터 버킷. 앞에서부터 매칭(우선순위 순).
 _KR_SECTOR_RULES = [
     ("반도체",       ["반도체"]),

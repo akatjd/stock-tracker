@@ -24,7 +24,7 @@ import requests
 import pytz
 
 from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions, AssistantMessage, TextBlock
-from morning_briefing import collect_all_messages
+from morning_briefing import collect_all_messages, dedup_messages
 
 ENV_PATH = Path(__file__).parent / ".env"
 if ENV_PATH.exists():
@@ -98,7 +98,7 @@ def _build_prompt(session_label: str, idx_line: str, movers: list[dict], channel
 {movers_txt}
 
 [텔레그램 채널 메시지 — 오늘 많이 언급된 이슈 파악용]
-{channel_ctx[:4500]}
+{channel_ctx[:8000]}
 
 [작성 규칙]
 - 텔레그램 메시지용, 700~1200자
@@ -167,8 +167,9 @@ async def run(session: str, send: bool = True) -> int:
     if channels:
         try:
             msgs = await asyncio.wait_for(collect_all_messages(channels), timeout=90)
-            channel_ctx = "\n---\n".join(msgs[:80])
-            print(f"  📥 {len(msgs)}개 수집", flush=True)
+            uniq = dedup_messages(msgs)
+            channel_ctx = "\n---\n".join(uniq[:100])
+            print(f"  📥 {len(msgs)}개 수집 → 중복 제거 후 {len(uniq)}개", flush=True)
         except Exception as e:
             print(f"  ⚠️ 채널 수집 실패: {e}", flush=True)
 

@@ -15,6 +15,7 @@
 import argparse
 import asyncio
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -24,7 +25,7 @@ import pytz
 
 from claude_agent_sdk import ClaudeSDKClient, AssistantMessage, TextBlock
 from claude_agent import build_options
-from morning_briefing import collect_all_messages
+from morning_briefing import collect_all_messages, dedup_messages
 import crypto_signals
 
 ENV_PATH = Path(__file__).parent / ".env"
@@ -60,8 +61,9 @@ async def get_channel_context() -> tuple[str, list[str]]:
     try:
         msgs = await asyncio.wait_for(collect_all_messages(channels), timeout=90)
         if msgs:
-            print(f"  📥 채널 메시지 {len(msgs)}개 수집 ({', '.join(channels)})", flush=True)
-            return "\n---\n".join(msgs[:80]), channels
+            uniq = dedup_messages(msgs)
+            print(f"  📥 채널 메시지 {len(msgs)}개 수집 → 중복 제거 후 {len(uniq)}개 ({', '.join(channels)})", flush=True)
+            return "\n---\n".join(uniq[:120]), channels
     except Exception as e:
         print(f"  ⚠️ 채널 수집 실패 (주식 데이터만 진행): {e}", file=sys.stderr, flush=True)
     return "", []
@@ -69,8 +71,7 @@ async def get_channel_context() -> tuple[str, list[str]]:
 
 def _build_prompt(date_str: str, channel_ctx: str, channels: list[str], signals_block: str = "") -> str:
     ch_names = ", ".join(channels) if channels else "없음"
-    short_date = date_str[:10][2:].replace("-", ".") + "."
-    fixed_title = f"[잡다한정보들] 암호화폐 이슈 정리 {short_date}"
+    md = f"{int(date_str[5:7])}.{int(date_str[8:10])}"  # 제목 끝 날짜 표기 "7.4"
 
     sig_block = (
         f"\n\n━━━━━━━━━━━━━━━━━━\n"
@@ -85,8 +86,10 @@ def _build_prompt(date_str: str, channel_ctx: str, channels: list[str], signals_
             f"[📡 오늘 채널 메시지 — {ch_names}]\n"
             f"아래는 암호화폐 관련 채널 원문 메시지다.\n"
             f"어떤 코인·이슈가 가장 많이 언급됐는지 파악하고,\n"
-            f"URL이 포함된 내용은 출처 링크를 그대로 가져올 것.\n\n"
-            f"{channel_ctx[:5000]}"
+            f"URL이 포함된 내용은 출처 링크를 그대로 가져올 것.\n"
+            f"특정 코인·섹터가 급등락했다면 채널 메시지 전체를 교차 참조해\n"
+            f"원인이 된 뉴스·이벤트를 반드시 찾아 연결할 것.\n\n"
+            f"{channel_ctx[:12000]}"
         )
         step4 = (
             "4. 채널 메시지 분석:\n"
@@ -119,37 +122,36 @@ def _build_prompt(date_str: str, channel_ctx: str, channels: list[str], signals_
 - 도구 사용 내역·데이터 출처 요약·메타 정보 출력 금지 (본문만 출력)
 - 같은 수치를 여러 섹션에서 반복 나열 금지 — 첫 언급 이후엔 맥락 중심으로만 활용
 
+[자연스러운 문체 규칙 — AI 티 줄이기]
+- 종결어미 변주: "~다."로만 연속 종결 금지 — 명사형 종결("…느낌.", "…타이밍."), 가끔 의문형을 섞을 것
+- '—'(긴 대시) 사용 자제 — 글 전체에서 2회 이하, 대신 쉼표나 문장 분리로 풀 것
+- "A하고 B하며 C하다"식 3항 나열, "~인지 ~인지" 병렬 구문 자제 — 각각 글 전체 1회 이하
+- ①②③ 번호는 마감 총평의 '내일 주목할 변수'에서만 사용, 다른 곳 금지
+- 본문 서술에서 숫자는 사람처럼 근사해도 됨 ("62,500달러쯤") — 정확한 수치는 가격 현황·주목 코인 데이터 줄에만
+
 [정확히 이 구조로 출력]
 
-📌 네이버 블로그 포스트 제목 (SEO용 — 첫 줄에 출력)
-오늘 가장 임팩트 있는 이슈 + 핵심 수치가 들어간 검색 최적화 제목 1줄.
-규칙:
-- 40~60자 이내
+오늘의 SEO 제목 ({md})
+첫 줄 = 완성된 포스트 제목 한 줄. 규칙:
+- 오늘 가장 임팩트 있는 이슈·핵심 수치가 들어간 검색 최적화 제목(40~60자) + 끝에 " ({md})" 날짜
 - 오늘 실제 수치·키워드 반드시 포함 (예: "비트코인 -2.5%", "공포탐욕지수 23", "BTC 급락")
 - 사람들이 실제 검색할 표현 사용 (예: "하락 이유", "원인 총정리", "오늘 코인 시황")
 - 매번 다르게 — 고정 형식 금지
-- 형식 예시: "비트코인 -X.X% 원인 총정리 | 공포탐욕지수 23 극도의공포 진입 (M.DD)"
-출력 형식: 📌 제목: [생성된 제목]
+- "📌 제목:" 같은 라벨, 별도 헤더 줄, 제목 주변 구분선 절대 금지 — 제목 텍스트 한 줄만
 
-━━━━━━━━━━━━━━━━━━
+(제목 다음 빈 줄 하나 두고, 섹션 헤더 없이 바로 시황 한마디 시작)
 
-🪙 {fixed_title}
-
-━━━━━━━━━━━━━━━━━━
-
-✍️ 오늘 시황 한마디
-코인 몇 년 된 30대 후반 남성 개인 투자자 시각으로 오늘 암호화폐 시장 총평. 2~3개 단락으로 나눠 쓸 것:
-
-[단락 1] 오늘 장 전체 분위기 — 한 마디로 어떤 장이었는지 (감정 포함, 2~3문장)
-[단락 2] 오늘 가장 눈에 띈 포인트 하나 — BTC 방향성, 고래 움직임, 특이 알트 중 하나 (2~3문장)
-[단락 3] (선택) 개인 감상·내일 전망·한마디
+코인 몇 년 된 30대 후반 남성 개인 투자자 시각으로 오늘 암호화폐 시장 총평:
+[흐름 1] 오늘 장 전체 분위기 — 한 마디로 어떤 장이었는지 (감정 포함)
+[흐름 2] 오늘 가장 눈에 띈 포인트 하나 — BTC 방향성, 고래 움직임, 특이 알트 중 하나
+[흐름 3] (선택) 개인 감상·내일 전망·한마디
 
 규칙:
 - "안녕하세요" 인사 없이 바로 시작
 - 수치 나열 금지 — 흐름·감정·해석 위주
-- 구어체, 단문 위주, 줄바꿈으로 단락 구분
+- 구어체, 단문 위주
+- 한 문장(길어야 두 문장) 쓸 때마다 줄바꿈 + 빈 줄로 단락 분리 — 모바일에서 한 호흡씩 읽히게
 - 코인판 표현 환영 ("존버", "고래 패턴", "알트 각개전투", "공포 지수 바닥권" 등)
-- 절대로 한 덩어리 단락으로 쓰지 말 것 — 반드시 단락 분리
 
 ━━━━━━━━━━━━━━━━━━
 
@@ -165,13 +167,13 @@ ETH $X,XXX (▲/▼X.XX, +X.XX%)
 채널에서 가장 많이 다룬 이슈 5~7개. 각 항목 형식:
 
 • [이슈 핵심 한 줄 요약]
-  [배경·맥락 설명 1~2문장 — 왜 이 이슈가 생겼는지, 온체인/규제/거시 흐름과 어떻게 연결되는지]
-  → [개인 반응 or 시장 해석 한 줄 — 이게 코인 시장에 왜 중요한지, 어떤 영향이 예상되는지]
+[배경·맥락 설명 1~2문장 — 왜 이 이슈가 생겼는지, 온체인/규제/거시 흐름과 어떻게 연결되는지]
+→ [개인 반응 or 시장 해석 한 줄 — 이게 코인 시장에 왜 중요한지, 어떤 영향이 예상되는지]
 
 링크 규칙:
 - 전체 이슈 중 가장 중요한 것 2~3개에만 URL 첨부 (나머지는 출처 텍스트만)
 - 링크 형식: URL을 이슈 내용 바로 뒤 줄에 표기
-(모든 항목에 → 반응 줄 필수)
+(모든 항목에 → 반응 줄 필수, 본문·URL·→ 줄 모두 들여쓰기 없이 왼쪽 정렬)
 
 ━━━━━━━━━━━━━━━━━━
 
@@ -192,7 +194,7 @@ ETH $X,XXX (▲/▼X.XX, +X.XX%)
 현재가: $X,XXX (+X.X%) | RSI X.X
 💬 오늘 이 코인이 주목받는 핵심 이유를 한 문장으로 — 온체인 데이터·수급·규제·기술 이슈 포함, 리서치 전문가 어조 (예: '분기 옵션 만기 임박 속 내재변동성 하락, 레버리지 청산 완료 후 기관 재매집 관찰', 'MiCA 라이선스 취득으로 유럽 기관 자금 유입 가시화')
 📰 뉴스 제목
-   https://...
+https://... (들여쓰기 없이)
 
 ━━━━━━━━━━━━━━━━━━
 
@@ -203,13 +205,11 @@ ETH $X,XXX (▲/▼X.XX, +X.XX%)
 ③ 내일 주목할 매크로·온체인 변수 2~3개 (간결하게)
 ③까지만 작성하고 끝낼 것 — 슬랭 한마디·격언·댓글 유도 문구는 절대 넣지 말 것
 전체 4~6문장, 친근하고 직설적인 말투
+여기도 한 문장(길어야 두 문장)마다 빈 줄로 단락 분리
 
-━━━━━━━━━━━━━━━━━━
-
-🏷️ 태그
-오늘 다룬 코인명·이슈·테마 키워드 기반으로 태그 30개 생성
+(총평 마지막 단락 뒤 빈 줄 하나 두고, 구분선·"🏷️ 태그" 헤더 없이 바로 해시태그 한 줄)
+오늘 다룬 코인명·이슈·테마 키워드 기반 태그 — 개수는 18~27개 사이에서 매일 다르게 (정확히 30개 같은 고정 개수 금지), 각 태그 앞 #, 공백 구분, 한 줄로 출력
 (예: #비트코인 #이더리움 #암호화폐 #코인투자 #공포탐욕지수 ... #코인명1 #코인명2 ...)
-각 태그 앞에 # 붙여서 공백으로 구분, 한 줄로 출력
 
 ━━━━━━━━━━━━━━━━━━
 
@@ -242,11 +242,10 @@ async def generate_blog(date_str: str, channel_ctx: str, channels: list[str]) ->
                     print(f"  🔧 {getattr(block, 'name', '?')}", flush=True)
 
     text = "".join(chunks).strip()
-    for marker in ["📌", "🪙", "━"]:
-        idx = text.find(marker)
-        if idx >= 0:
-            text = text[idx:]
-            break
+    # 제목 줄("... (7.4)" 형태)부터 시작하도록 앞의 메타 출력만 제거. 못 찾으면 그대로.
+    m = re.search(r"^.{8,80}\(\d{1,2}\.\d{1,2}\)\s*$", text, re.MULTILINE)
+    if m and m.start() > 0:
+        text = text[m.start():]
 
     return text, tool_count
 

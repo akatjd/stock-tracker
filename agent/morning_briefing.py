@@ -105,6 +105,19 @@ async def collect_all_messages(channels: list[str], per_channel: int = 25) -> li
     return all_messages
 
 
+def dedup_messages(msgs: list[str]) -> list[str]:
+    """채널 간 포워딩으로 중복된 메시지 제거 — 공백 정규화한 앞 120자 기준."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for m in msgs:
+        key = " ".join(m.split())[:120].lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(m)
+    return out
+
+
 async def _ask_claude(prompt: str) -> str:
     options = ClaudeAgentOptions(
         model="sonnet",

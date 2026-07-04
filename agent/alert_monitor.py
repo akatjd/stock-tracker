@@ -270,6 +270,29 @@ def is_kr_market_hours() -> bool:
     return 8 <= now.hour < 18
 
 
+def _fetch_headlines(codes: list[str]) -> dict[str, str]:
+    """종목코드별 최신 뉴스 헤드라인 1건 조회 (네이버 금융, 백엔드 배치 프록시)."""
+    if not codes:
+        return {}
+    try:
+        r = requests.get(
+            f"{BASE_URL}/stocks/news-headlines",
+            params={"codes": ",".join(codes[:40]), "limit": 1},
+            timeout=90,
+        )
+        raw = r.json().get("headlines", {})
+    except Exception as e:
+        print(f"  ⚠️  뉴스 헤드라인 조회 실패 (헤드라인 없이 발송): {e}", file=sys.stderr)
+        return {}
+    out = {}
+    for code, items in raw.items():
+        if items and items[0].get("title"):
+            # 텔레그램 Markdown 파싱 깨지는 문자 제거 + 모바일 한 줄 길이 제한
+            title = items[0]["title"].replace("*", "").replace("_", "").replace("[", "(").replace("]", ")").replace("`", "")
+            out[code] = title[:44] + ("…" if len(title) > 44 else "")
+    return out
+
+
 def check_top_kr_surge(state: dict, token: str, chat_ids: list[str], closing: bool = False) -> None:
     """시총 100위 국내 종목 급등락 다이제스트. closing=True면 종가 기준 라벨."""
     threshold = 3.0  # ±3% 이상
@@ -319,11 +342,32 @@ def check_top_kr_surge(state: dict, token: str, chat_ids: list[str], closing: bo
         f"🕐 {now_hm} 기준{tag} · 🚀 급등 {up_cnt} · 💥 급락 {down_cnt}\n"
         f"━━━━━━━━━━━━━━"
     )
-    body = "\n".join(
-        f"{'🚀' if s['change_pct'] > 0 else '💥'} {s['name']}  {s['price']:,.0f}원  {s['change_pct']:+.1f}%"
-        for s in stocks
-    )
-    send_telegram(f"{header}\n{body}", token, chat_ids)
+
+    # 장마감 다이제스트에만 종목별 최신 뉴스 헤드라인 한 줄 첨부 (하루 1회라 부하 적음)
+    headlines: dict[str, str] = {}
+    if closing:
+        headlines = _fetch_headlines([s["symbol"] for s in stocks])
+
+    lines = []
+    for s in stocks:
+        lines.append(
+            f"{'🚀' if s['change_pct'] > 0 else '💥'} {s['name']}  {s['price']:,.0f}원  {s['change_pct']:+.1f}%"
+        )
+        title = headlines.get(s["symbol"])
+        if title:
+            lines.append(f"   └ {title}")
+    # 헤드라인 포함 시 4096자 초과 가능 → 줄 단위 분할 전송
+    MAX = 3800
+    chunk, size = [header], len(header)
+    for ln in lines:
+        if size + len(ln) + 1 > MAX:
+            send_telegram("\n".join(chunk), token, chat_ids)
+            chunk, size = [ln], len(ln)
+        else:
+            chunk.append(ln)
+            size += len(ln) + 1
+    if chunk:
+        send_telegram("\n".join(chunk), token, chat_ids)
     print(f"  📤 시총 100위 다이제스트 발송: {len(stocks)}건 ({now_hm})")
 
 

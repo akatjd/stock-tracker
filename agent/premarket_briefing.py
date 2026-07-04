@@ -24,6 +24,7 @@ import pytz
 
 from claude_agent_sdk import ClaudeSDKClient, AssistantMessage, TextBlock
 from claude_agent import build_options
+import market_calendar
 
 ENV_PATH = Path(__file__).parent / ".env"
 if ENV_PATH.exists():
@@ -37,14 +38,28 @@ if ENV_PATH.exists():
 KST = pytz.timezone("Asia/Seoul")
 
 
-def _build_prompt(date_str: str) -> str:
-    return f"""오늘({date_str}) 국내 장 시작 전 프리뷰를 작성해줘. 간결하고 핵심만.
+def _build_prompt(date_str: str, events_block: str = "") -> str:
+    ev_block = (
+        f"\n[이번 주 예정 이벤트 — 확정 일정 데이터 (이 목록만 사용, 추측으로 일정 만들지 말 것)]\n"
+        f"{events_block}\n"
+    ) if events_block else ""
+    ev_section = (
+        "\n🗓️ 예정 이벤트\n"
+        "위 확정 일정 데이터의 항목을 날짜 순으로 나열 (한 줄씩, 데이터에 없는 일정 금지)\n"
+    ) if events_block else ""
+    ev_step = (
+        "5. 오늘·이번 주 예정 이벤트가 오늘 장에 미칠 영향을 주목 포인트에 반영"
+        if events_block else ""
+    )
 
+    return f"""오늘({date_str}) 국내 장 시작 전 프리뷰를 작성해줘. 간결하고 핵심만.
+{ev_block}
 [작업 순서]
 1. get_us_market_index → S&P500·NASDAQ·Dow 현재값 (선물 또는 전일 마감)
 2. get_crypto_market → BTC·ETH 현재가·등락률
 3. get_stock_rsi (symbol=KRW=X, market=NASDAQ) → 달러/원 환율
 4. 조회한 수치 기반으로 오늘 장 영향 요인 분석
+{ev_step}
 
 [형식 규칙]
 - ** 볼드 마크다운 절대 사용 금지
@@ -67,7 +82,7 @@ ETH $X,XXX (▲/▼X.X%)
 
 💱 환율
 달러/원 X,XXX.XX원
-
+{ev_section}
 📌 오늘 주목 포인트
 • 포인트 1 (오늘 장에 영향 줄 요소)
 • 포인트 2
@@ -76,8 +91,8 @@ ETH $X,XXX (▲/▼X.X%)
 반드시 도구 호출로 실제 수치 확인. 추측 금지."""
 
 
-async def generate_preview(date_str: str) -> str:
-    prompt = _build_prompt(date_str)
+async def generate_preview(date_str: str, events_block: str = "") -> str:
+    prompt = _build_prompt(date_str, events_block)
     options = build_options(model="haiku")  # 빠른 응답용 haiku
     chunks = []
 
@@ -131,8 +146,16 @@ async def main():
 
     print(f"🌅 장 시작 전 프리뷰 생성 ({now_kst.strftime('%Y-%m-%d %H:%M')})", flush=True)
 
+    print("🗓️ 예정 이벤트 조회 중...", flush=True)
     try:
-        text = await asyncio.wait_for(generate_preview(date_str), timeout=540)
+        events = market_calendar.events_block(days=7)
+        print(f"  → {len(events.splitlines()) if events else 0}건", flush=True)
+    except Exception as e:
+        events = ""
+        print(f"  ⚠️ 캘린더 조회 실패 (이벤트 없이 진행): {e}", flush=True)
+
+    try:
+        text = await asyncio.wait_for(generate_preview(date_str, events), timeout=540)
     except asyncio.TimeoutError:
         print("❌ 생성 시간 초과(9분) — 중단", file=sys.stderr, flush=True)
         sys.exit(1)
