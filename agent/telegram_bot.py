@@ -330,15 +330,20 @@ async def _revise_with_claude(original: str, instruction: str) -> str:
         f"[원본 초안]\n{original}\n\n"
         f"수정된 전체 텍스트만 출력해. 설명·부연·머리말 없이 블로그 본문만."
     )
-    chunks = []
-    async with ClaudeSDKClient(options=options) as client:
-        await client.query(prompt)
-        async for msg in client.receive_response():
-            if isinstance(msg, AssistantMessage):
-                for block in msg.content:
-                    if isinstance(block, TextBlock):
-                        chunks.append(block.text)
-    return "".join(chunks).strip()
+    async def _run() -> str:
+        chunks = []
+        async with ClaudeSDKClient(options=options) as client:
+            await client.query(prompt)
+            async for msg in client.receive_response():
+                if isinstance(msg, AssistantMessage):
+                    for block in msg.content:
+                        if isinstance(block, TextBlock):
+                            chunks.append(block.text)
+        return "".join(chunks).strip()
+
+    # CLI 스트림이 멈추면(사용량 한도·네트워크) 락을 쥔 채 무한 대기 → 봇 먹통.
+    # 반드시 시간 제한으로 끊는다.
+    return await asyncio.wait_for(_run(), timeout=420)
 
 
 async def handle_blog_revise(token: str, chat_id: int, instruction: str) -> None:

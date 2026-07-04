@@ -111,15 +111,20 @@ async def _ask_claude(prompt: str) -> str:
         permission_mode="bypassPermissions",
         max_turns=1,
     )
-    chunks = []
-    async with ClaudeSDKClient(options=options) as client:
-        await client.query(prompt)
-        async for msg in client.receive_response():
-            if isinstance(msg, AssistantMessage):
-                for block in msg.content:
-                    if isinstance(block, TextBlock) and block.text:
-                        chunks.append(block.text)
-    return "".join(chunks).strip()
+
+    async def _run() -> str:
+        chunks = []
+        async with ClaudeSDKClient(options=options) as client:
+            await client.query(prompt)
+            async for msg in client.receive_response():
+                if isinstance(msg, AssistantMessage):
+                    for block in msg.content:
+                        if isinstance(block, TextBlock) and block.text:
+                            chunks.append(block.text)
+        return "".join(chunks).strip()
+
+    # 스트림 정지(한도·네트워크) 시 무한 대기 방지
+    return await asyncio.wait_for(_run(), timeout=300)
 
 
 async def summarize_topic(all_messages: list[str], topic: str, emoji: str, date_str: str) -> str:

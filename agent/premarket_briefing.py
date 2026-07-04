@@ -132,7 +132,10 @@ async def main():
     print(f"🌅 장 시작 전 프리뷰 생성 ({now_kst.strftime('%Y-%m-%d %H:%M')})", flush=True)
 
     try:
-        text = await generate_preview(date_str)
+        text = await asyncio.wait_for(generate_preview(date_str), timeout=540)
+    except asyncio.TimeoutError:
+        print("❌ 생성 시간 초과(9분) — 중단", file=sys.stderr, flush=True)
+        sys.exit(1)
     except Exception as e:
         print(f"❌ 생성 실패: {e}", file=sys.stderr, flush=True)
         sys.exit(1)

@@ -246,7 +246,14 @@ async def main():
 
     print("🤖 주간 블로그 초안 생성 중...", flush=True)
     try:
-        blog_text, tool_count = await generate_blog(week_str, kr_ctx, us_ctx, crypto_ctx)
+        blog_text, tool_count = await asyncio.wait_for(
+            generate_blog(week_str, kr_ctx, us_ctx, crypto_ctx), timeout=540
+        )
+    except asyncio.TimeoutError:
+        print("❌ 생성 시간 초과(9분) — 중단", file=sys.stderr, flush=True)
+        if not args.no_send:
+            notify_failure("주간 브리핑 생성이 9분을 초과해 중단되었습니다 (생성 단계 hang).")
+        sys.exit(1)
     except Exception as e:
         err = str(e)
         print(f"❌ 생성 실패: {err}", file=sys.stderr, flush=True)

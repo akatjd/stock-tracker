@@ -257,7 +257,12 @@ async def main():
     print()
 
     try:
-        report_text, tool_calls = await generate_report(dry_run=args.dry_run)
+        report_text, tool_calls = await asyncio.wait_for(
+            generate_report(dry_run=args.dry_run), timeout=540
+        )
+    except asyncio.TimeoutError:
+        print("❌ 생성 시간 초과(9분) — 중단", file=sys.stderr)
+        sys.exit(1)
     except Exception as e:
         print(f"❌ 리포트 생성 실패: {e}", file=sys.stderr)
         sys.exit(1)
