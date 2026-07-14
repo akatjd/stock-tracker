@@ -22,7 +22,7 @@ import requests
 import pytz
 
 from claude_agent_sdk import ClaudeSDKClient, AssistantMessage, TextBlock
-from claude_agent import build_options
+from claude_agent import build_options, start_watchdog, recent_openings
 from morning_briefing import collect_all_messages, dedup_messages
 from kospi_card import generate_cards
 
@@ -80,7 +80,12 @@ def _build_prompt(date_str: str, channel_ctx: str, channels: list[str]) -> str:
             f"어떤 이슈·종목·테마가 가장 많이 언급됐는지 파악하고,\n"
             f"URL이 포함된 내용은 반드시 출처 링크를 그대로 가져올 것.\n"
             f"특정 종목·섹터가 급등락했다면 채널 메시지 전체를 교차 참조해\n"
-            f"원인이 된 뉴스·발언·수급 이벤트를 반드시 찾아 연결할 것.\n\n"
+            f"원인이 된 뉴스·발언·수급 이벤트를 반드시 찾아 연결할 것.\n"
+            f"각 메시지 앞 [MM-DD HH:MM]은 작성 시각(한국시간)이다. 24시간치 수집이라\n"
+            f"전날 장 회고가 섞여 있으니, 마감 지수·등락 관련 주장은 시각을 확인해\n"
+            f"오늘 세션 내용만 채택할 것.\n"
+            f"채널의 시장 통계·등락 주장('전 종목 하락' 등)은 반드시 도구로 조회한\n"
+            f"수치와 대조하고, 모순되면 채널 주장을 버리고 도구 수치를 따를 것.\n\n"
             f"{channel_ctx[:12000]}"
         )
         step4 = (
@@ -112,6 +117,13 @@ def _build_prompt(date_str: str, channel_ctx: str, channels: list[str]) -> str:
 - ** 볼드 마크다운 절대 사용 금지 (예: **텍스트** → 그냥 텍스트)
 - 도구 사용 내역·데이터 출처 요약·메타 정보 출력 금지 (본문만 출력)
 - 같은 수치를 여러 섹션에서 반복 나열 금지 — 첫 언급 이후엔 맥락 중심으로만 활용
+
+[자연스러운 문체 규칙 — AI 티 줄이기]
+- 종결어미 변주: "~다."로만 연속 종결 금지 — 명사형 종결("…느낌.", "…타이밍."), 가끔 의문형을 섞을 것
+- '—'(긴 대시) 사용 자제 — 글 전체에서 2회 이하, 대신 쉼표나 문장 분리로 풀 것
+- "A하고 B하며 C하다"식 3항 나열, "~인지 ~인지" 병렬 구문 자제 — 각각 글 전체 1회 이하
+- 이슈·종목마다 분량을 일부러 다르게 — 비중 낮은 항목은 한 줄로 치고 빠질 것 (모든 항목 같은 길이 금지)
+- 본문 서술에서 숫자는 사람처럼 근사해도 됨 ("29만원대", "6% 넘게") — 정확한 수치는 데이터 줄에만
 
 [정확히 이 구조로 출력]
 
@@ -190,7 +202,7 @@ KOSDAQ XXX.XX (▲/▼X.XX, +X.XX%)
 ━━━━━━━━━━━━━━━━━━
 
 🏷️ 태그
-오늘 다룬 종목명·테마·이슈 키워드 기반으로 태그 30개 생성
+오늘 다룬 종목명·테마·이슈 키워드 기반 태그 — 개수는 18~27개 사이에서 매일 다르게 (고정 개수 금지)
 (예: #코스피 #코스닥 #국내증시 #오늘주식 #주식투자 ... #종목명1 #종목명2 ...)
 각 태그 앞에 # 붙여서 공백으로 구분, 한 줄로 출력
 
@@ -205,6 +217,12 @@ KOSDAQ XXX.XX (▲/▼X.XX, +X.XX%)
 async def generate_blog(date_str: str, channel_ctx: str, channels: list[str]) -> tuple[str, int]:
     """Claude Agent SDK로 블로그 초안 생성. (텍스트, 도구호출횟수) 반환."""
     prompt = _build_prompt(date_str, channel_ctx, channels)
+    openings = recent_openings(BLOG_DIR)
+    if openings:
+        prompt += (
+            "\n\n[최근 브리핑 도입부 — 아래 문장의 패턴·구조를 반복하지 말 것. 오늘은 완전히 다른 방식으로 시작]\n"
+            + "\n".join(f"- {o}" for o in openings)
+        )
     options = build_options(model="sonnet")
     chunks, tool_count = [], 0
 
@@ -255,14 +273,14 @@ def send_telegram(text: str, token: str, chat_id: str) -> bool:
 
 def send_telegram_photo(png_path: Path, caption: str, token: str, chat_id: str) -> bool:
     """PNG 이미지를 텔레그램으로 전송."""
-    url = f"https://api.telegram.org/bot{token}/sendPhoto"
+    url = f"https://api.telegram.org/bot{token}/sendDocument"
     ok = True
     for cid in chat_id.split(","):
         cid = cid.strip()
         if not cid:
             continue
         with open(png_path, "rb") as f:
-            r = requests.post(url, data={"chat_id": cid, "caption": caption}, files={"photo": f})
+            r = requests.post(url, data={"chat_id": cid, "caption": caption}, files={"document": f})
         if not r.ok:
             print(f"❌ 이미지 전송 실패 ({cid}): {r.text}", file=sys.stderr)
             ok = False
@@ -281,12 +299,18 @@ def notify_failure(reason: str) -> None:
         f"👉 /블로그 명령어로 재시도할 수 있습니다."
     )
     for cid in chat_id.split(","):
-        if cid.strip():
+        if not cid.strip():
+            continue
+        try:
             requests.post(
                 f"https://api.telegram.org/bot{token}/sendMessage",
                 data={"chat_id": cid.strip(), "text": msg},
                 timeout=10,
             )
+        except Exception as e:
+            # 실패 알림이 실패해도(네트워크 등) 크래시하지 않는다
+            import sys
+            print(f"  ⚠️ 실패 알림 전송 실패 ({cid.strip()}): {e}", file=sys.stderr)
 
 
 def _strip_urls(text: str) -> str:
@@ -317,6 +341,9 @@ async def main():
     date_str = f"{now_kst.strftime('%Y-%m-%d')} ({weekdays[now_kst.weekday()]})"
 
     print(f"📝 코스피 블로그 브리핑 시작 ({now_kst.strftime('%Y-%m-%d %H:%M')})", flush=True)
+    # asyncio 타임아웃이 SDK 취소 흡수로 무력화될 수 있어 프로세스 데드라인 별도 설치
+    start_watchdog(2700, "국내 브리핑 파이프라인 30분 초과", notify=lambda: notify_failure("국내 브리핑 전체가 30분을 초과해 강제 종료되었습니다 (워치독)"))
+
 
     # 채널 메시지 수집 (실패해도 계속)
     print("📡 채널 메시지 수집 중...", flush=True)
@@ -326,21 +353,27 @@ async def main():
 
     # 블로그 초안 생성
     print("🤖 블로그 초안 생성 중...", flush=True)
-    try:
-        blog_text, tool_count = await asyncio.wait_for(
-            generate_blog(date_str, channel_ctx, channels), timeout=540
-        )
-    except asyncio.TimeoutError:
-        print("❌ 생성 시간 초과(9분) — 중단", file=sys.stderr, flush=True)
-        if not args.no_send:
-            notify_failure("초안 생성이 9분을 초과해 중단되었습니다 (생성 단계 hang).")
-        sys.exit(1)
-    except Exception as e:
-        err = str(e)
-        print(f"❌ 생성 실패: {err}", file=sys.stderr, flush=True)
-        if not args.no_send:
-            notify_failure(err)
-        sys.exit(1)
+    blog_text, tool_count = "", 0
+    for attempt in (1, 2):
+        try:
+            blog_text, tool_count = await asyncio.wait_for(
+                generate_blog(date_str, channel_ctx, channels), timeout=900
+            )
+            break
+        except asyncio.TimeoutError:
+            print(f"❌ 생성 시간 초과(15분) — {attempt}회차", file=sys.stderr, flush=True)
+            if attempt == 2 and not args.no_send:
+                notify_failure("초안 생성이 15분 제한을 2회 초과해 중단되었습니다.")
+            if attempt == 2:
+                sys.exit(1)
+        except Exception as e:
+            print(f"❌ 생성 실패 — {attempt}회차: {e}", file=sys.stderr, flush=True)
+            if attempt == 2 and not args.no_send:
+                notify_failure(str(e))
+            if attempt == 2:
+                sys.exit(1)
+        print("  ↻ 30초 후 재시도...", flush=True)
+        await asyncio.sleep(30)
 
     if not blog_text.strip():
         print("❌ 빈 초안 반환됨", file=sys.stderr, flush=True)

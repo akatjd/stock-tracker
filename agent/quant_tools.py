@@ -26,18 +26,38 @@ def _err(text: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": f"오류: {text}"}], "is_error": True}
 
 
+def _get_json(path: str, params: dict, tries: int = 3, timeout: int = 20) -> dict:
+    """백엔드 GET + 재시도. 외부 시세 서버의 일시 장애(DNS·타임아웃)가 브리핑 전체를
+    '조회불가'로 만들지 않도록, 실패·error 응답 시 잠깐 쉬고 다시 시도한다."""
+    import time
+    last: Exception | dict = {}
+    for i in range(tries):
+        try:
+            r = requests.get(f"{BASE_URL}{path}", params=params, timeout=timeout)
+            d = r.json()
+            if isinstance(d, dict) and d.get("error"):
+                last = d
+            else:
+                return d
+        except Exception as e:
+            last = e
+        if i < tries - 1:
+            time.sleep(2 * (i + 1))
+    if isinstance(last, Exception):
+        raise last
+    return last
+
+
 # ── 기존 6개 도구 ─────────────────────────────────────────────────────────────
 
 @tool("get_stock_rsi", "종목의 현재 RSI/현재가/등락률 조회", {"symbol": str, "market": str})
 async def get_stock_rsi(args):
     try:
-        r = requests.get(
-            f"{BASE_URL}/stock/detail/{args['symbol']}",
-            params={"market": args["market"], "period": "3mo", "interval": "1d"},
-            timeout=15,
+        d = _get_json(
+            f"/stock/detail/{args['symbol']}",
+            {"market": args["market"], "period": "3mo", "interval": "1d"},
         )
-        d = r.json()
-        if "error" in d:
+        if d.get("error"):
             return _err(d["error"])
         return _ok(
             f"{d.get('name', args['symbol'])} ({args['symbol']}, {args['market']})\n"
@@ -204,12 +224,10 @@ async def get_financials(args):
 # ── 신규 퀀트 도구 5개 ────────────────────────────────────────────────────────
 
 def _detail(symbol: str, market: str, period: str = "6mo") -> dict:
-    r = requests.get(
-        f"{BASE_URL}/stock/detail/{symbol}",
-        params={"market": market, "period": period, "interval": "1d"},
-        timeout=15,
+    return _get_json(
+        f"/stock/detail/{symbol}",
+        {"market": market, "period": period, "interval": "1d"},
     )
-    return r.json()
 
 
 @tool(

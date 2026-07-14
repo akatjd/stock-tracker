@@ -24,7 +24,7 @@ import requests
 import pytz
 
 from claude_agent_sdk import ClaudeSDKClient, AssistantMessage, TextBlock
-from claude_agent import build_options
+from claude_agent import build_options, start_watchdog, recent_openings
 from morning_briefing import collect_all_messages, dedup_messages
 import crypto_signals
 
@@ -88,7 +88,11 @@ def _build_prompt(date_str: str, channel_ctx: str, channels: list[str], signals_
             f"어떤 코인·이슈가 가장 많이 언급됐는지 파악하고,\n"
             f"URL이 포함된 내용은 출처 링크를 그대로 가져올 것.\n"
             f"특정 코인·섹터가 급등락했다면 채널 메시지 전체를 교차 참조해\n"
-            f"원인이 된 뉴스·이벤트를 반드시 찾아 연결할 것.\n\n"
+            f"원인이 된 뉴스·이벤트를 반드시 찾아 연결할 것.\n"
+            f"각 메시지 앞 [MM-DD HH:MM]은 작성 시각(한국시간)이다. 24시간치 수집이라\n"
+            f"어제 시황 회고가 섞여 있으니 가격·등락 주장은 시각을 확인할 것.\n"
+            f"채널의 가격·등락 주장은 반드시 도구로 조회한 수치와 대조하고,\n"
+            f"모순되면 채널 주장을 버리고 도구 수치를 따를 것.\n\n"
             f"{channel_ctx[:12000]}"
         )
         step4 = (
@@ -225,6 +229,12 @@ async def generate_blog(date_str: str, channel_ctx: str, channels: list[str]) ->
     except Exception:
         signals_block = ""
     prompt = _build_prompt(date_str, channel_ctx, channels, signals_block)
+    openings = recent_openings(BLOG_DIR)
+    if openings:
+        prompt += (
+            "\n\n[최근 브리핑 도입부 — 아래 문장의 패턴·구조를 반복하지 말 것. 오늘은 완전히 다른 방식으로 시작]\n"
+            + "\n".join(f"- {o}" for o in openings)
+        )
     options = build_options(model="sonnet")
     chunks, tool_count = [], 0
 
@@ -270,14 +280,14 @@ def send_telegram(text: str, token: str, chat_id: str) -> bool:
 
 
 def send_telegram_photo(png_path: Path, caption: str, token: str, chat_id: str) -> bool:
-    url = f"https://api.telegram.org/bot{token}/sendPhoto"
+    url = f"https://api.telegram.org/bot{token}/sendDocument"
     ok = True
     for cid in chat_id.split(","):
         cid = cid.strip()
         if not cid:
             continue
         with open(png_path, "rb") as f:
-            r = requests.post(url, data={"chat_id": cid, "caption": caption}, files={"photo": f})
+            r = requests.post(url, data={"chat_id": cid, "caption": caption}, files={"document": f})
         if not r.ok:
             print(f"❌ 이미지 전송 실패 ({cid}): {r.text}", file=sys.stderr)
             ok = False
@@ -295,12 +305,18 @@ def notify_failure(reason: str) -> None:
         f"👉 /암호화폐 명령어로 재시도할 수 있습니다."
     )
     for cid in chat_id.split(","):
-        if cid.strip():
+        if not cid.strip():
+            continue
+        try:
             requests.post(
                 f"https://api.telegram.org/bot{token}/sendMessage",
                 data={"chat_id": cid.strip(), "text": msg},
                 timeout=10,
             )
+        except Exception as e:
+            # 실패 알림이 실패해도(네트워크 등) 크래시하지 않는다
+            import sys
+            print(f"  ⚠️ 실패 알림 전송 실패 ({cid.strip()}): {e}", file=sys.stderr)
 
 
 def _strip_urls(text: str) -> str:
@@ -334,6 +350,9 @@ async def main():
     date_str = f"{now_kst.strftime('%Y-%m-%d')} ({weekdays[now_kst.weekday()]})"
 
     print(f"🪙 암호화폐 블로그 브리핑 시작 ({now_kst.strftime('%Y-%m-%d %H:%M')})", flush=True)
+    # asyncio 타임아웃이 SDK 취소 흡수로 무력화될 수 있어 프로세스 데드라인 별도 설치
+    start_watchdog(2700, "암호화폐 브리핑 파이프라인 30분 초과", notify=lambda: notify_failure("암호화폐 브리핑 전체가 30분을 초과해 강제 종료되었습니다 (워치독)"))
+
 
     print("📡 채널 메시지 수집 중...", flush=True)
     channel_ctx, channels = await get_channel_context()
@@ -341,21 +360,27 @@ async def main():
         print("  → 채널 없음, 가격 데이터만으로 진행", flush=True)
 
     print("🤖 블로그 초안 생성 중...", flush=True)
-    try:
-        blog_text, tool_count = await asyncio.wait_for(
-            generate_blog(date_str, channel_ctx, channels), timeout=540
-        )
-    except asyncio.TimeoutError:
-        print("❌ 생성 시간 초과(9분) — 중단", file=sys.stderr, flush=True)
-        if not args.no_send:
-            notify_failure("초안 생성이 9분을 초과해 중단되었습니다 (생성 단계 hang).")
-        sys.exit(1)
-    except Exception as e:
-        err = str(e)
-        print(f"❌ 생성 실패: {err}", file=sys.stderr, flush=True)
-        if not args.no_send:
-            notify_failure(err)
-        sys.exit(1)
+    blog_text, tool_count = "", 0
+    for attempt in (1, 2):
+        try:
+            blog_text, tool_count = await asyncio.wait_for(
+                generate_blog(date_str, channel_ctx, channels), timeout=900
+            )
+            break
+        except asyncio.TimeoutError:
+            print(f"❌ 생성 시간 초과(15분) — {attempt}회차", file=sys.stderr, flush=True)
+            if attempt == 2 and not args.no_send:
+                notify_failure("초안 생성이 15분 제한을 2회 초과해 중단되었습니다.")
+            if attempt == 2:
+                sys.exit(1)
+        except Exception as e:
+            print(f"❌ 생성 실패 — {attempt}회차: {e}", file=sys.stderr, flush=True)
+            if attempt == 2 and not args.no_send:
+                notify_failure(str(e))
+            if attempt == 2:
+                sys.exit(1)
+        print("  ↻ 30초 후 재시도...", flush=True)
+        await asyncio.sleep(30)
 
     if not blog_text.strip():
         print("❌ 빈 초안 반환됨", file=sys.stderr, flush=True)

@@ -79,7 +79,9 @@ async def collect_all_messages(channels: list[str], per_channel: int = 25) -> li
                     if msg_dt < cutoff:
                         break
                     if msg.text and msg.text.strip():
-                        text = msg.text.strip()
+                        # 작성 시각(KST)을 앞에 붙여 전날 장 회고와 오늘 세션 내용을 구분 가능하게
+                        ts = msg_dt.astimezone(KST).strftime("%m-%d %H:%M")
+                        text = f"[{ts}] {msg.text.strip()}"
                         # 엔티티에서 URL 추출 (텍스트에 없는 하이퍼링크)
                         if msg.entities:
                             extra_urls = []
@@ -106,11 +108,14 @@ async def collect_all_messages(channels: list[str], per_channel: int = 25) -> li
 
 
 def dedup_messages(msgs: list[str]) -> list[str]:
-    """채널 간 포워딩으로 중복된 메시지 제거 — 공백 정규화한 앞 120자 기준."""
+    """채널 간 포워딩으로 중복된 메시지 제거 — 공백 정규화한 앞 120자 기준.
+    앞의 [MM-DD HH:MM] 타임스탬프는 채널마다 달라지므로 키에서 제외."""
+    import re
     seen: set[str] = set()
     out: list[str] = []
     for m in msgs:
-        key = " ".join(m.split())[:120].lower()
+        body = re.sub(r"^\[\d{2}-\d{2} \d{2}:\d{2}\]\s*", "", m)
+        key = " ".join(body.split())[:120].lower()
         if not key or key in seen:
             continue
         seen.add(key)

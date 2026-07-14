@@ -23,7 +23,7 @@ import requests
 import pytz
 
 from claude_agent_sdk import ClaudeSDKClient, AssistantMessage, TextBlock
-from claude_agent import build_options
+from claude_agent import build_options, start_watchdog
 import market_calendar
 
 ENV_PATH = Path(__file__).parent / ".env"
@@ -145,6 +145,9 @@ async def main():
     date_str = f"{now_kst.strftime('%Y-%m-%d')} ({weekdays[now_kst.weekday()]})"
 
     print(f"🌅 장 시작 전 프리뷰 생성 ({now_kst.strftime('%Y-%m-%d %H:%M')})", flush=True)
+    # asyncio 타임아웃이 SDK 취소 흡수로 무력화될 수 있어 프로세스 데드라인 별도 설치
+    start_watchdog(1800, "프리마켓 프리뷰 파이프라인 30분 초과", notify=None)
+
 
     print("🗓️ 예정 이벤트 조회 중...", flush=True)
     try:

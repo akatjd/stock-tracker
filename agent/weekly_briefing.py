@@ -22,7 +22,7 @@ import requests
 import pytz
 
 from claude_agent_sdk import ClaudeSDKClient, AssistantMessage, TextBlock
-from claude_agent import build_options
+from claude_agent import build_options, start_watchdog
 
 ENV_PATH = Path(__file__).parent / ".env"
 if ENV_PATH.exists():
@@ -233,8 +233,9 @@ def send_telegram(text: str, token: str, chat_id: str) -> bool:
 
 
 def notify_failure(reason: str) -> None:
-    token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    # 실패 알림은 구독자들이 보는 공개 봇이 아닌 개인 브리핑 봇으로
+    token = os.environ.get("BRIEFING_BOT_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN")
+    chat_id = os.environ.get("BRIEFING_CHAT_ID") or os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat_id:
         return
     msg = (
@@ -243,12 +244,18 @@ def notify_failure(reason: str) -> None:
         f"👉 /주간브리핑 명령어로 재시도할 수 있습니다."
     )
     for cid in chat_id.split(","):
-        if cid.strip():
+        if not cid.strip():
+            continue
+        try:
             requests.post(
                 f"https://api.telegram.org/bot{token}/sendMessage",
                 data={"chat_id": cid.strip(), "text": msg},
                 timeout=10,
             )
+        except Exception as e:
+            # 실패 알림이 실패해도(네트워크 등) 크래시하지 않는다
+            import sys
+            print(f"  ⚠️ 실패 알림 전송 실패 ({cid.strip()}): {e}", file=sys.stderr)
 
 
 def save_draft(text: str) -> Path:
@@ -268,6 +275,9 @@ async def main():
     week_str = f"{monday.strftime('%Y.%m.%d')} ~ {friday.strftime('%m.%d')}"
 
     print(f"📆 주간 브리핑 시작 ({now_kst.strftime('%Y-%m-%d %H:%M')})", flush=True)
+    # asyncio 타임아웃이 SDK 취소 흡수로 무력화될 수 있어 프로세스 데드라인 별도 설치
+    start_watchdog(1800, "주간 브리핑 파이프라인 30분 초과", notify=lambda: notify_failure("주간 브리핑 전체가 30분을 초과해 강제 종료되었습니다 (워치독)"))
+
     print(f"   대상 기간: {week_str}", flush=True)
 
     print("📂 지난주 초안 수집 중...", flush=True)

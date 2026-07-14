@@ -502,14 +502,14 @@ def _send_chunks(text: str, token: str, chat_id: str) -> bool:
 
 
 def send_photo(png: Path, caption: str, token: str, chat_id: str) -> bool:
-    url = f"https://api.telegram.org/bot{token}/sendPhoto"
+    url = f"https://api.telegram.org/bot{token}/sendDocument"
     ok = True
     for cid in chat_id.split(","):
         cid = cid.strip()
         if not cid:
             continue
         with open(png, "rb") as f:
-            r = requests.post(url, data={"chat_id": cid, "caption": caption}, files={"photo": f})
+            r = requests.post(url, data={"chat_id": cid, "caption": caption}, files={"document": f})
         if not r.ok:
             ok = False
     return ok

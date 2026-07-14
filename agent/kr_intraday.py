@@ -24,6 +24,7 @@ import requests
 import pytz
 
 from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions, AssistantMessage, TextBlock
+from claude_agent import start_watchdog
 from morning_briefing import collect_all_messages, dedup_messages
 
 ENV_PATH = Path(__file__).parent / ".env"
@@ -42,6 +43,25 @@ BASE_URL = "http://localhost:8001/api/v1"
 def _bot_creds() -> tuple[str | None, str | None]:
     # 오전/오후 인트라데이 정리는 기존 봇(급등락 알림과 동일)으로 발송
     return os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
+
+
+def _notify_owner(msg: str) -> None:
+    """오류·상태 알림은 구독자용 공개 봇이 아닌 개인 브리핑 봇으로만 전송."""
+    token = os.environ.get("BRIEFING_BOT_TOKEN")
+    chat_id = os.environ.get("BRIEFING_CHAT_ID")
+    if not token or not chat_id:
+        return
+    for cid in chat_id.split(","):
+        if not cid.strip():
+            continue
+        try:
+            requests.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                data={"chat_id": cid.strip(), "text": msg},
+                timeout=10,
+            )
+        except Exception as e:
+            print(f"  ⚠️ 오너 알림 전송 실패: {e}", file=sys.stderr)
 
 
 def _load_channels() -> list[str]:
@@ -98,6 +118,7 @@ def _build_prompt(session_label: str, idx_line: str, movers: list[dict], channel
 {movers_txt}
 
 [텔레그램 채널 메시지 — 오늘 많이 언급된 이슈 파악용]
+(각 메시지 앞 [MM-DD HH:MM]은 작성 시각(KST). 전날 내용이 섞여 있으니 오늘 장중 메시지 위주로 채택)
 {channel_ctx[:8000]}
 
 [작성 규칙]
@@ -128,11 +149,15 @@ async def generate(session_label: str, idx_line: str, movers: list[dict], channe
                     if isinstance(b, TextBlock):
                         chunks.append(b.text)
     text = "".join(chunks).strip()
+    # SDK가 오류를 텍스트로 내보내는 경우("API Error: ..." 등) 본문으로 오인해 발송하지 않도록 차단
+    if not text or "API Error" in text or "api error" in text.lower():
+        raise RuntimeError(f"오류 응답 감지: {text[:120]!r}")
     for marker in ["🔥", "📊", "💬"]:
         i = text.find(marker)
         if i >= 0:
             return text[i:]
-    return text
+    # 필수 섹션 마커가 하나도 없으면 형식 붕괴 — 발송 금지
+    raise RuntimeError(f"형식 붕괴 응답: {text[:120]!r}")
 
 
 async def run(session: str, send: bool = True) -> int:
@@ -144,6 +169,11 @@ async def run(session: str, send: bool = True) -> int:
 
     label, emoji = ("오전장", "🌅") if session == "morning" else ("오후장 마감", "🌆")
     print(f"{emoji} {label} 이슈 정리 시작 ({now.strftime('%H:%M')})", flush=True)
+    # SDK 취소 흡수로 asyncio 타임아웃이 무력화돼도 프로세스는 반드시 종료되게
+    start_watchdog(
+        1200, f"{label} 이슈 정리 파이프라인 20분 초과",
+        notify=lambda: _notify_owner(f"⚠️ {label} 이슈 정리가 20분을 초과해 중단됐습니다. 이번 회차 발송은 건너뜁니다."),
+    )
 
     as_of, movers = fetch_movers()
     if as_of and as_of != today:
@@ -174,21 +204,25 @@ async def run(session: str, send: bool = True) -> int:
             print(f"  ⚠️ 채널 수집 실패: {e}", flush=True)
 
     print("🤖 이슈 정리 생성 중...", flush=True)
-    try:
-        body = await asyncio.wait_for(generate(label, idx_line, movers, channel_ctx), timeout=300)
-    except asyncio.TimeoutError:
-        print("❌ 생성 시간 초과(5분)", file=sys.stderr, flush=True)
-        return 1
+    body = ""
+    for attempt in (1, 2):
+        try:
+            body = await asyncio.wait_for(generate(label, idx_line, movers, channel_ctx), timeout=300)
+            break
+        except asyncio.TimeoutError:
+            print(f"❌ 생성 시간 초과(5분) — {attempt}회차", file=sys.stderr, flush=True)
+        except Exception as e:
+            print(f"❌ 생성 실패 — {attempt}회차: {e}", file=sys.stderr, flush=True)
+        if attempt == 1:
+            await asyncio.sleep(30)
     if not body.strip():
-        print("❌ 빈 응답", file=sys.stderr, flush=True)
+        print("❌ 재시도 후에도 실패 — 발송하지 않음", file=sys.stderr, flush=True)
+        _notify_owner(f"⚠️ {label} 이슈 정리 생성이 재시도 후에도 실패해 이번 회차 발송을 건너뜁니다.")
         return 1
 
-    up = sum(1 for s in movers if s["change_pct"] > 0)
-    down = len(movers) - up
     header = (
         f"{emoji} {label} 국내증시 이슈 정리 ({now.strftime('%m/%d %H:%M')})\n"
         f"📈 {idx_line}\n"
-        f"📊 시총100위 ±3%: 🚀{up} 💥{down}\n"
         f"━━━━━━━━━━━━━━"
     )
     msg = f"{header}\n{body}"

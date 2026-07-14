@@ -112,10 +112,10 @@ def _send_cards(token: str, chat_id: int, png_paths: list, default_caption: str 
 
 def send_photo(token: str, chat_id: int, png_path: Path, caption: str = "") -> bool:
     """PNG 파일을 텔레그램 이미지로 전송."""
-    url = f"https://api.telegram.org/bot{token}/sendPhoto"
+    url = f"https://api.telegram.org/bot{token}/sendDocument"
     try:
         with open(png_path, "rb") as f:
-            r = requests.post(url, data={"chat_id": chat_id, "caption": caption}, files={"photo": f}, timeout=30)
+            r = requests.post(url, data={"chat_id": chat_id, "caption": caption}, files={"document": f}, timeout=30)
         return r.ok
     except Exception as e:
         print(f"⚠️ 사진 전송 실패: {e}", file=sys.stderr)

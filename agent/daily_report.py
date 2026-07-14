@@ -28,7 +28,7 @@ from claude_agent_sdk import (
     TextBlock,
 )
 
-from claude_agent import build_options
+from claude_agent import build_options, start_watchdog
 
 # .env 자동 로드 (있으면)
 ENV_PATH = Path(__file__).parent / ".env"
@@ -252,6 +252,9 @@ async def main():
     args = parser.parse_args()
 
     print(f"📊 일일 리포트 생성 시작 ({datetime.now().strftime('%Y-%m-%d %H:%M')})")
+    # asyncio 타임아웃이 SDK 취소 흡수로 무력화될 수 있어 프로세스 데드라인 별도 설치
+    start_watchdog(1800, "일일 리포트 파이프라인 30분 초과", notify=None)
+
     print(f"   모델: Claude Sonnet (Pro 구독 인증)")
     print(f"   모드: {'dry-run' if args.dry_run else '정식'}")
     print()
