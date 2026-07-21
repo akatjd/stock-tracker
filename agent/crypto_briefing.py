@@ -24,7 +24,10 @@ import requests
 import pytz
 
 from claude_agent_sdk import ClaudeSDKClient, AssistantMessage, TextBlock
-from claude_agent import build_options, start_watchdog, recent_openings
+from claude_agent import (build_options, start_watchdog, recent_openings,
+                          UsageLimitError, GenerationError, is_usage_limit_text,
+                          check_generation_text, is_bad_generation_text, usage_limit_active,
+                          report_usage_limit, report_generation_error, generation_lock)
 from morning_briefing import collect_all_messages, dedup_messages
 import crypto_signals
 
@@ -246,12 +249,17 @@ async def generate_blog(date_str: str, channel_ctx: str, channels: list[str]) ->
             has_tool = any(hasattr(b, "name") and hasattr(b, "input") for b in msg.content)
             for block in msg.content:
                 if isinstance(block, TextBlock) and not has_tool:
+                    if is_usage_limit_text(block.text):
+                        raise UsageLimitError(block.text.strip()[:150])
+                    if is_bad_generation_text(block.text):
+                        raise GenerationError(block.text.strip()[:150])
                     chunks.append(block.text)
                 elif hasattr(block, "name"):
                     tool_count += 1
                     print(f"  🔧 {getattr(block, 'name', '?')}", flush=True)
 
     text = "".join(chunks).strip()
+    check_generation_text(text)
     # 제목 줄("... (7.4)" 형태)부터 시작하도록 앞의 메타 출력만 제거. 못 찾으면 그대로.
     m = re.search(r"^.{8,80}\(\d{1,2}\.\d{1,2}\)\s*$", text, re.MULTILINE)
     if m and m.start() > 0:
@@ -350,6 +358,10 @@ async def main():
     date_str = f"{now_kst.strftime('%Y-%m-%d')} ({weekdays[now_kst.weekday()]})"
 
     print(f"🪙 암호화폐 블로그 브리핑 시작 ({now_kst.strftime('%Y-%m-%d %H:%M')})", flush=True)
+
+    if usage_limit_active():
+        print("⏭️ 클로드 사용량 한도 마커 감지(2시간 이내) — 이번 회차 건너뜀", flush=True)
+        sys.exit(0)
     # asyncio 타임아웃이 SDK 취소 흡수로 무력화될 수 있어 프로세스 데드라인 별도 설치
     start_watchdog(2700, "암호화폐 브리핑 파이프라인 30분 초과", notify=lambda: notify_failure("암호화폐 브리핑 전체가 30분을 초과해 강제 종료되었습니다 (워치독)"))
 
@@ -361,12 +373,29 @@ async def main():
 
     print("🤖 블로그 초안 생성 중...", flush=True)
     blog_text, tool_count = "", 0
+    try:
+        lock_ctx = generation_lock()
+        lock_ctx.__enter__()
+    except TimeoutError as e:
+        print(f"❌ {e}", file=sys.stderr, flush=True)
+        if not args.no_send:
+            notify_failure(str(e))
+        sys.exit(1)
     for attempt in (1, 2):
         try:
             blog_text, tool_count = await asyncio.wait_for(
                 generate_blog(date_str, channel_ctx, channels), timeout=900
             )
             break
+        except UsageLimitError as e:
+            print(f"🚦 사용량 한도 도달: {e}", file=sys.stderr, flush=True)
+            report_usage_limit("암호화폐 브리핑")
+            sys.exit(1)
+        except GenerationError as e:
+            print(f"❌ API/인증 오류 감지 — {attempt}회차: {e}", file=sys.stderr, flush=True)
+            if attempt == 2:
+                report_generation_error("암호화폐 브리핑", str(e))
+                sys.exit(1)
         except asyncio.TimeoutError:
             print(f"❌ 생성 시간 초과(15분) — {attempt}회차", file=sys.stderr, flush=True)
             if attempt == 2 and not args.no_send:
@@ -381,6 +410,7 @@ async def main():
                 sys.exit(1)
         print("  ↻ 30초 후 재시도...", flush=True)
         await asyncio.sleep(30)
+    lock_ctx.__exit__(None, None, None)
 
     if not blog_text.strip():
         print("❌ 빈 초안 반환됨", file=sys.stderr, flush=True)

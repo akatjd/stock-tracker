@@ -546,6 +546,181 @@ async def earnings_calendar(
     return {"as_of": today.isoformat(), "days": days, "earnings": results}
 
 
+# ── RSI 대시보드 ──────────────────────────────────────────────────────────────
+# 국내(시총 100)/미국(주요 대형주)/원자재(선물)/암호화폐 4개 그룹의 RSI 배치 조회.
+
+_RSI_US = [
+    ("AAPL", "애플"), ("MSFT", "마이크로소프트"), ("NVDA", "엔비디아"), ("GOOGL", "알파벳"),
+    ("AMZN", "아마존"), ("META", "메타"), ("TSLA", "테슬라"), ("AVGO", "브로드컴"),
+    ("AMD", "AMD"), ("NFLX", "넷플릭스"), ("TSM", "TSMC"), ("MU", "마이크론"),
+    ("QCOM", "퀄컴"), ("INTC", "인텔"), ("ORCL", "오라클"), ("CRM", "세일즈포스"),
+    ("ADBE", "어도비"), ("COST", "코스트코"), ("JPM", "JP모건"), ("GS", "골드만삭스"),
+    ("BAC", "뱅크오브아메리카"), ("V", "비자"), ("MA", "마스터카드"), ("UNH", "유나이티드헬스"),
+    ("LLY", "일라이릴리"), ("JNJ", "존슨앤드존슨"), ("PFE", "화이자"), ("XOM", "엑슨모빌"),
+    ("CVX", "셰브론"), ("WMT", "월마트"), ("KO", "코카콜라"), ("PEP", "펩시코"),
+    ("MCD", "맥도날드"), ("DIS", "디즈니"), ("BA", "보잉"), ("CAT", "캐터필러"),
+    ("GE", "GE"), ("PLTR", "팔란티어"), ("COIN", "코인베이스"), ("UBER", "우버"),
+    ("ARM", "ARM"), ("SNOW", "스노우플레이크"), ("SHOP", "쇼피파이"), ("PYPL", "페이팔"),
+    ("SBUX", "스타벅스"), ("NKE", "나이키"), ("AMGN", "암젠"), ("GILD", "길리어드"),
+]
+_RSI_COMMODITY = [
+    ("GC=F", "금"), ("SI=F", "은"), ("HG=F", "구리"), ("PL=F", "백금"),
+    ("CL=F", "WTI 원유"), ("BZ=F", "브렌트유"), ("NG=F", "천연가스"),
+    ("ZC=F", "옥수수"), ("ZW=F", "밀"), ("ZS=F", "대두"),
+    ("SB=F", "설탕"), ("KC=F", "커피"), ("CT=F", "면화"), ("CC=F", "코코아"),
+]
+_RSI_CRYPTO = [
+    ("BTC-USD", "비트코인"), ("ETH-USD", "이더리움"), ("SOL-USD", "솔라나"),
+    ("XRP-USD", "리플"), ("BNB-USD", "BNB"), ("ADA-USD", "카르다노"),
+    ("DOGE-USD", "도지코인"), ("AVAX-USD", "아발란체"), ("DOT-USD", "폴카닷"),
+    ("LINK-USD", "체인링크"), ("TRX-USD", "트론"), ("LTC-USD", "라이트코인"),
+    ("UNI7083-USD", "유니스왑"), ("ATOM-USD", "코스모스"), ("NEAR-USD", "니어"),
+    ("APT21794-USD", "앱토스"), ("ARB11841-USD", "아비트럼"), ("OP-USD", "옵티미즘"),
+    ("SUI20947-USD", "수이"), ("PEPE24478-USD", "페페"), ("SHIB-USD", "시바이누"),
+    ("BCH-USD", "비트코인캐시"), ("ETC-USD", "이더리움클래식"), ("HBAR-USD", "헤데라"),
+]
+
+_RSI_DASH_CACHE: dict = {"ts": 0.0, "data": None}
+
+
+def _rsi_batch(entries: list[tuple[str, str, str]], period: str = "6mo") -> list[dict]:
+    """(yf심볼, 표시명, market) 목록 → RSI/가격/등락률.
+
+    yfinance는 대량 배치에서 일부 심볼을 조용히 빈 값으로 떨어뜨리므로
+    20개 청크로 나눠 받고, 누락분은 한 번 더 재시도한다."""
+    import time as _time
+    import yfinance as yf
+    from app.services.stock_data import calculate_rsi_series
+
+    def _download(syms: list[str]) -> dict[str, "object"]:
+        cols: dict = {}
+        try:
+            data = yf.download(syms, period=period, interval="1d", progress=False, auto_adjust=True)
+        except Exception as e:
+            logger.error(f"RSI 배치 다운로드 실패({len(syms)}종목): {e}")
+            return cols
+        if data.empty or "Close" not in data.columns:
+            return cols
+        close = data["Close"]
+        for s in syms:
+            try:
+                col = (close[s] if hasattr(close, "columns") else close).dropna()
+                if len(col) >= 20:
+                    cols[s] = col
+            except Exception:
+                continue
+        return cols
+
+    series: dict = {}
+    all_syms = [e[0] for e in entries]
+    for i in range(0, len(all_syms), 20):
+        series.update(_download(all_syms[i:i + 20]))
+        _time.sleep(0.5)
+    missing = [s for s in all_syms if s not in series]
+    if missing:
+        _time.sleep(5)
+        for i in range(0, len(missing), 10):
+            series.update(_download(missing[i:i + 10]))
+            _time.sleep(1)
+    # 3차: 소수 잔여분은 개별 조회로 메꿈 (배치 스로틀 회피)
+    missing = [s for s in all_syms if s not in series]
+    if missing and len(missing) <= 25:
+        _time.sleep(3)
+        for s in missing:
+            series.update(_download([s]))
+            _time.sleep(0.3)
+    still = len([s for s in all_syms if s not in series])
+    if still:
+        logger.warning(f"RSI 배치: 재시도 후에도 {still}종목 누락")
+
+    out = []
+    for sym, name, market in entries:
+        col = series.get(sym)
+        if col is None:
+            continue
+        try:
+            rsi = float(calculate_rsi_series(col).iloc[-1])
+            prev, curr = float(col.iloc[-2]), float(col.iloc[-1])
+            if prev <= 0:
+                continue
+            out.append({
+                "symbol": sym.replace(".KS", "").replace(".KQ", ""),
+                "yf_symbol": sym,
+                "name": name,
+                "market": market,
+                "price": round(curr, 4 if curr < 10 else 2),
+                "change_pct": round((curr / prev - 1) * 100, 2),
+                "rsi": round(rsi, 1),
+            })
+        except Exception:
+            continue
+    out.sort(key=lambda x: x["rsi"])
+    return out
+
+
+def _kr_top_entries(limit: int = 100) -> list[tuple[str, str, str]]:
+    import FinanceDataReader as fdr
+    rows = []
+    for listing, market, suffix in (("KOSPI", "KOSPI", ".KS"), ("KOSDAQ", "KOSDAQ", ".KQ")):
+        try:
+            df = fdr.StockListing(listing)
+        except Exception as e:
+            logger.error(f"fdr {listing} 실패: {e}")
+            continue
+        for _, r in df.iterrows():
+            code = str(r.get("Code", "")).zfill(6)
+            if not code or code == "000000":
+                continue
+            rows.append((r.get("Marcap") or 0, code + suffix, r.get("Name", code), market))
+    rows.sort(key=lambda x: x[0], reverse=True)
+    return [(sym, name, market) for _, sym, name, market in rows[:limit]]
+
+
+@app.get("/api/v1/rsi/dashboard")
+async def rsi_dashboard(refresh: bool = Query(False, description="캐시 무시하고 재계산")):
+    """국내·미국·원자재·암호화폐 RSI 대시보드 (10분 캐시)."""
+    import time as _time
+    from datetime import datetime as _dt
+
+    now = _time.time()
+    if not refresh and _RSI_DASH_CACHE["data"] and now - _RSI_DASH_CACHE["ts"] < 600:
+        return _RSI_DASH_CACHE["data"]
+
+    loop = asyncio.get_event_loop()
+
+    def _fetch_all():
+        us = [(s, n, "NASDAQ") for s, n in _RSI_US]
+        cm = [(s, n, "COMMODITY") for s, n in _RSI_COMMODITY]
+        cr = [(s, n, "CRYPTO") for s, n in _RSI_CRYPTO]
+        groups: dict[str, list] = {}
+        # 동시 다운로드가 많으면 야후 스로틀에 걸려 누락이 늘어남 → 2개 그룹씩
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            futs = {
+                "kr": ex.submit(lambda: _rsi_batch(_kr_top_entries(100))),
+                "us": ex.submit(_rsi_batch, us),
+                "commodity": ex.submit(_rsi_batch, cm),
+                "crypto": ex.submit(_rsi_batch, cr),
+            }
+            for key, fut in futs.items():
+                try:
+                    groups[key] = fut.result(timeout=180)
+                except Exception as e:
+                    logger.error(f"RSI 그룹 {key} 실패: {e}")
+                    groups[key] = []
+        return groups
+
+    groups = await loop.run_in_executor(None, _fetch_all)
+    result = {
+        "as_of": _dt.now().strftime("%Y-%m-%d %H:%M"),
+        "groups": groups,
+        "counts": {k: len(v) for k, v in groups.items()},
+    }
+    if any(groups.values()):
+        _RSI_DASH_CACHE["ts"] = now
+        _RSI_DASH_CACHE["data"] = result
+    return result
+
+
 # KSIC 세분류(Industry) → 넓은 섹터 버킷. 앞에서부터 매칭(우선순위 순).
 _KR_SECTOR_RULES = [
     ("반도체",       ["반도체"]),

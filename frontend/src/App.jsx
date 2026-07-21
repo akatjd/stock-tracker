@@ -5,6 +5,7 @@ import {
 } from 'recharts'
 import TradingChart from './components/TradingChart'
 import Dashboard from './components/Dashboard'
+import RsiBoard from './components/RsiBoard'
 import './App.css'
 
 function App() {
@@ -974,6 +975,12 @@ function App() {
           🔍 RSI 스캐너
         </button>
         <button
+          className={`tab-btn ${activeTab === 'rsiboard' ? 'active' : ''}`}
+          onClick={() => setActiveTab('rsiboard')}
+        >
+          📉 RSI 보드
+        </button>
+        <button
           className={`tab-btn ${activeTab === 'chat' ? 'active' : ''}`}
           onClick={() => setActiveTab('chat')}
         >
@@ -984,6 +991,11 @@ function App() {
       <main className="main">
         {activeTab === 'dashboard' && (
           <Dashboard
+            onSelectStock={({ symbol, market }) => fetchStockDetail({ symbol, market })}
+          />
+        )}
+        {activeTab === 'rsiboard' && (
+          <RsiBoard
             onSelectStock={({ symbol, market }) => fetchStockDetail({ symbol, market })}
           />
         )}

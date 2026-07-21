@@ -22,7 +22,7 @@ import requests
 import pytz
 
 from claude_agent_sdk import ClaudeSDKClient, AssistantMessage, TextBlock
-from claude_agent import build_options, start_watchdog
+from claude_agent import build_options, start_watchdog, usage_limit_active, check_generation_text
 
 ENV_PATH = Path(__file__).parent / ".env"
 if ENV_PATH.exists():
@@ -205,6 +205,7 @@ async def generate_blog(week_str: str, kr_ctx: str, us_ctx: str, crypto_ctx: str
                     print(f"  🔧 {getattr(block, 'name', '?')}", flush=True)
 
     text = "".join(chunks).strip()
+    check_generation_text(text)
     for marker in ["📅", "━"]:
         idx = text.find(marker)
         if idx > 0:
@@ -275,6 +276,9 @@ async def main():
     week_str = f"{monday.strftime('%Y.%m.%d')} ~ {friday.strftime('%m.%d')}"
 
     print(f"📆 주간 브리핑 시작 ({now_kst.strftime('%Y-%m-%d %H:%M')})", flush=True)
+    if usage_limit_active():
+        print("⏭️ 클로드 사용량 한도 마커 감지(2시간 이내) — 이번 회차 건너뜀", flush=True)
+        sys.exit(0)
     # asyncio 타임아웃이 SDK 취소 흡수로 무력화될 수 있어 프로세스 데드라인 별도 설치
     start_watchdog(1800, "주간 브리핑 파이프라인 30분 초과", notify=lambda: notify_failure("주간 브리핑 전체가 30분을 초과해 강제 종료되었습니다 (워치독)"))
 

@@ -28,7 +28,9 @@ from claude_agent_sdk import (
     TextBlock,
 )
 
-from claude_agent import build_options, start_watchdog
+from claude_agent import (build_options, start_watchdog, UsageLimitError, GenerationError,
+                          is_usage_limit_text, check_generation_text, usage_limit_active,
+                          report_usage_limit, report_generation_error, generation_lock)
 
 # .env 자동 로드 (있으면)
 ENV_PATH = Path(__file__).parent / ".env"
@@ -45,12 +47,13 @@ REPORT_DIR.mkdir(exist_ok=True)
 
 REPORT_PROMPT = """오늘의 시장 리포트를 작성해줘. 출력은 텔레그램 메시지로 전송되므로 텔레그램 친화 형식으로 작성해라.
 
-[작업 순서]
-1. KOSPI 과매도 종목 스캔 (limit=30) → RSI 35 이하 상위 3개 추출
-2. 나스닥 과매도 종목 스캔 (limit=30) → RSI 35 이하 상위 3개 추출
-3. 각 종목에 대해:
+[작업 순서 — 도구 호출 총 20회 이내로 끝낼 것 (초과 금지)]
+1. KOSPI 과매도 종목 스캔 1회 (limit=30) → RSI 35 이하 상위 3개 추출
+2. 나스닥 과매도 종목 스캔 1회 (limit=30) → RSI 35 이하 상위 3개 추출
+3. 선정된 6개 종목에 대해서만:
    - 재무지표 조회 (PER/PBR/ROE)
    - 최신 뉴스 2개 조회
+   (스캔 결과에 이미 있는 RSI·가격 재조회 금지 — get_stock_rsi 중복 호출 금지)
 4. 종합 판단: 펀더멘털 양호 + 악재 없으면 "관심", 둘 다 충족 + RSI 30 이하면 "매수후보"
 
 [텔레그램 형식 규칙 — 매우 중요]
@@ -138,7 +141,7 @@ REPORT_PROMPT = """오늘의 시장 리포트를 작성해줘. 출력은 텔레�
 
 async def generate_report(dry_run: bool = False) -> str:
     """Claude Agent SDK로 리포트 생성. 도구 호출 없는 메시지(최종 답변)만 수집."""
-    options = build_options(model="sonnet")
+    options = build_options(model="sonnet", max_turns=16)  # 도구 폭식 방지
     chunks = []
     tool_calls = []
 
@@ -169,6 +172,7 @@ async def generate_report(dry_run: bool = False) -> str:
                     print(f"  🔧 도구 호출: {tool_name}", flush=True)
 
     full_text = "".join(chunks)
+    check_generation_text(full_text)
 
     # 리포트 본문(📊) 이전의 진행 narration 제거
     marker_idx = full_text.find("📊")
@@ -252,6 +256,9 @@ async def main():
     args = parser.parse_args()
 
     print(f"📊 일일 리포트 생성 시작 ({datetime.now().strftime('%Y-%m-%d %H:%M')})")
+    if usage_limit_active():
+        print("⏭️ 클로드 사용량 한도 마커 감지(2시간 이내) — 이번 회차 건너뜀", flush=True)
+        sys.exit(0)
     # asyncio 타임아웃이 SDK 취소 흡수로 무력화될 수 있어 프로세스 데드라인 별도 설치
     start_watchdog(1800, "일일 리포트 파이프라인 30분 초과", notify=None)
 
@@ -260,9 +267,18 @@ async def main():
     print()
 
     try:
-        report_text, tool_calls = await asyncio.wait_for(
+        with generation_lock():
+            report_text, tool_calls = await asyncio.wait_for(
             generate_report(dry_run=args.dry_run), timeout=540
         )
+    except UsageLimitError as e:
+        print(f"🚦 사용량 한도 도달: {e}", file=sys.stderr)
+        report_usage_limit("일일 리포트")
+        sys.exit(1)
+    except GenerationError as e:
+        print(f"❌ API/인증 오류 감지: {e}", file=sys.stderr)
+        report_generation_error("일일 리포트", str(e))
+        sys.exit(1)
     except asyncio.TimeoutError:
         print("❌ 생성 시간 초과(9분) — 중단", file=sys.stderr)
         sys.exit(1)

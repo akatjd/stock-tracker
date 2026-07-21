@@ -23,7 +23,8 @@ import requests
 import pytz
 
 from claude_agent_sdk import ClaudeSDKClient, AssistantMessage, TextBlock
-from claude_agent import build_options, start_watchdog
+from claude_agent import (build_options, start_watchdog, usage_limit_active,
+                          check_generation_text, GenerationError, notify_owner)
 import market_calendar
 
 ENV_PATH = Path(__file__).parent / ".env"
@@ -109,6 +110,7 @@ async def generate_preview(date_str: str, events_block: str = "") -> str:
                     print(f"  🔧 {getattr(block, 'name', '?')}", flush=True)
 
     text = "".join(chunks).strip()
+    check_generation_text(text)
     for marker in ["🌅", "💵", "━"]:
         idx = text.find(marker)
         if idx > 0:
@@ -145,6 +147,9 @@ async def main():
     date_str = f"{now_kst.strftime('%Y-%m-%d')} ({weekdays[now_kst.weekday()]})"
 
     print(f"🌅 장 시작 전 프리뷰 생성 ({now_kst.strftime('%Y-%m-%d %H:%M')})", flush=True)
+    if usage_limit_active():
+        print("⏭️ 클로드 사용량 한도 마커 감지(2시간 이내) — 이번 회차 건너뜀", flush=True)
+        sys.exit(0)
     # asyncio 타임아웃이 SDK 취소 흡수로 무력화될 수 있어 프로세스 데드라인 별도 설치
     start_watchdog(1800, "프리마켓 프리뷰 파이프라인 30분 초과", notify=None)
 
@@ -162,8 +167,13 @@ async def main():
     except asyncio.TimeoutError:
         print("❌ 생성 시간 초과(9분) — 중단", file=sys.stderr, flush=True)
         sys.exit(1)
+    except GenerationError as e:
+        print(f"❌ API/인증 오류 감지: {e}", file=sys.stderr, flush=True)
+        notify_owner(f"⚠️ 프리마켓 프리뷰 생성 실패(API/인증 오류) — 발송 건너뜀\n{str(e)[:150]}")
+        sys.exit(1)
     except Exception as e:
         print(f"❌ 생성 실패: {e}", file=sys.stderr, flush=True)
+        notify_owner(f"⚠️ 프리마켓 프리뷰 생성 실패 — 발송 건너뜀\n{str(e)[:150]}")
         sys.exit(1)
 
     if not text.strip():

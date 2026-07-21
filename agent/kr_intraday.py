@@ -24,7 +24,9 @@ import requests
 import pytz
 
 from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions, AssistantMessage, TextBlock
-from claude_agent import start_watchdog
+from claude_agent import (start_watchdog, UsageLimitError, GenerationError,
+                          check_generation_text, usage_limit_active,
+                          report_usage_limit, generation_lock)
 from morning_briefing import collect_all_messages, dedup_messages
 
 ENV_PATH = Path(__file__).parent / ".env"
@@ -138,7 +140,7 @@ def _build_prompt(session_label: str, idx_line: str, movers: list[dict], channel
 
 
 async def generate(session_label: str, idx_line: str, movers: list[dict], channel_ctx: str) -> str:
-    options = ClaudeAgentOptions(permission_mode="bypassPermissions", max_turns=3)
+    options = ClaudeAgentOptions(model="sonnet", permission_mode="bypassPermissions", max_turns=3)
     prompt = _build_prompt(session_label, idx_line, movers, channel_ctx)
     chunks = []
     async with ClaudeSDKClient(options=options) as client:
@@ -149,9 +151,7 @@ async def generate(session_label: str, idx_line: str, movers: list[dict], channe
                     if isinstance(b, TextBlock):
                         chunks.append(b.text)
     text = "".join(chunks).strip()
-    # SDK가 오류를 텍스트로 내보내는 경우("API Error: ..." 등) 본문으로 오인해 발송하지 않도록 차단
-    if not text or "API Error" in text or "api error" in text.lower():
-        raise RuntimeError(f"오류 응답 감지: {text[:120]!r}")
+    check_generation_text(text)
     for marker in ["🔥", "📊", "💬"]:
         i = text.find(marker)
         if i >= 0:
@@ -163,12 +163,17 @@ async def generate(session_label: str, idx_line: str, movers: list[dict], channe
 async def run(session: str, send: bool = True) -> int:
     now = datetime.now(KST)
     today = now.strftime("%Y-%m-%d")
-    if now.weekday() >= 5:
-        print("주말 — 건너뜀", flush=True)
+    from market_calendar import kr_holiday_name
+    holiday = kr_holiday_name()
+    if holiday:
+        print(f"휴장일({holiday}) — 건너뜀", flush=True)
         return 0
 
     label, emoji = ("오전장", "🌅") if session == "morning" else ("오후장 마감", "🌆")
     print(f"{emoji} {label} 이슈 정리 시작 ({now.strftime('%H:%M')})", flush=True)
+    if usage_limit_active():
+        print("⏭️ 클로드 사용량 한도 마커 감지(2시간 이내) — 이번 회차 건너뜀", flush=True)
+        return 0
     # SDK 취소 흡수로 asyncio 타임아웃이 무력화돼도 프로세스는 반드시 종료되게
     start_watchdog(
         1200, f"{label} 이슈 정리 파이프라인 20분 초과",
@@ -205,16 +210,21 @@ async def run(session: str, send: bool = True) -> int:
 
     print("🤖 이슈 정리 생성 중...", flush=True)
     body = ""
-    for attempt in (1, 2):
-        try:
-            body = await asyncio.wait_for(generate(label, idx_line, movers, channel_ctx), timeout=300)
-            break
-        except asyncio.TimeoutError:
-            print(f"❌ 생성 시간 초과(5분) — {attempt}회차", file=sys.stderr, flush=True)
-        except Exception as e:
-            print(f"❌ 생성 실패 — {attempt}회차: {e}", file=sys.stderr, flush=True)
-        if attempt == 1:
-            await asyncio.sleep(30)
+    with generation_lock():
+        for attempt in (1, 2):
+            try:
+                body = await asyncio.wait_for(generate(label, idx_line, movers, channel_ctx), timeout=300)
+                break
+            except UsageLimitError as e:
+                print(f"🚦 사용량 한도 도달: {e}", file=sys.stderr, flush=True)
+                report_usage_limit(f"{label} 이슈 정리")
+                return 1
+            except asyncio.TimeoutError:
+                print(f"❌ 생성 시간 초과(5분) — {attempt}회차", file=sys.stderr, flush=True)
+            except Exception as e:
+                print(f"❌ 생성 실패 — {attempt}회차: {e}", file=sys.stderr, flush=True)
+            if attempt == 1:
+                await asyncio.sleep(30)
     if not body.strip():
         print("❌ 재시도 후에도 실패 — 발송하지 않음", file=sys.stderr, flush=True)
         _notify_owner(f"⚠️ {label} 이슈 정리 생성이 재시도 후에도 실패해 이번 회차 발송을 건너뜁니다.")

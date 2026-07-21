@@ -22,6 +22,9 @@ import pytz
 from telethon import TelegramClient
 from telethon.tl.types import Channel, Chat, MessageEntityUrl, MessageEntityTextUrl
 from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions, AssistantMessage, TextBlock
+from claude_agent import (UsageLimitError, GenerationError, is_usage_limit_text,
+                          check_generation_text, usage_limit_active,
+                          report_usage_limit, report_generation_error)
 
 ENV_PATH = Path(__file__).parent / ".env"
 if ENV_PATH.exists():
@@ -41,14 +44,15 @@ def _load_channels() -> list[str]:
     return [c.strip() for c in raw.split(",") if c.strip()]
 
 
-async def collect_all_messages(channels: list[str], per_channel: int = 25) -> list[str]:
-    """모든 채널 메시지를 시간순으로 합쳐서 반환."""
+async def collect_all_messages(channels: list[str], per_channel: int = 25, hours: int = 24,
+                               timestamp: bool = True) -> list[str]:
+    """모든 채널 메시지를 시간순으로 합쳐서 반환. hours로 수집 범위 조절(주말 정리는 48h)."""
     api_id = int(os.environ.get("TELEGRAM_API_ID", "0"))
     api_hash = os.environ.get("TELEGRAM_API_HASH", "")
     phone = os.environ.get("TELEGRAM_PHONE", "")
 
     all_messages = []
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
     target_set = {c.lstrip("@").lower() for c in channels}
     target_names = {c.lstrip("@") for c in channels}
 
@@ -79,9 +83,13 @@ async def collect_all_messages(channels: list[str], per_channel: int = 25) -> li
                     if msg_dt < cutoff:
                         break
                     if msg.text and msg.text.strip():
-                        # 작성 시각(KST)을 앞에 붙여 전날 장 회고와 오늘 세션 내용을 구분 가능하게
-                        ts = msg_dt.astimezone(KST).strftime("%m-%d %H:%M")
-                        text = f"[{ts}] {msg.text.strip()}"
+                        # 작성 시각(KST) prefix — 블로그 브리핑은 전날 회고 구분에 사용.
+                        # 아침 한줄요약(morning_briefing)은 timestamp=False로 원본 그대로 사용.
+                        if timestamp:
+                            ts = msg_dt.astimezone(KST).strftime("%m-%d %H:%M")
+                            text = f"[{ts}] {msg.text.strip()}"
+                        else:
+                            text = msg.text.strip()
                         # 엔티티에서 URL 추출 (텍스트에 없는 하이퍼링크)
                         if msg.entities:
                             extra_urls = []
@@ -139,7 +147,9 @@ async def _ask_claude(prompt: str) -> str:
                     for block in msg.content:
                         if isinstance(block, TextBlock) and block.text:
                             chunks.append(block.text)
-        return "".join(chunks).strip()
+        out = "".join(chunks).strip()
+        check_generation_text(out)
+        return out
 
     # 스트림 정지(한도·네트워크) 시 무한 대기 방지
     return await asyncio.wait_for(_run(), timeout=300)
@@ -214,20 +224,33 @@ async def main():
     date_str = f"{now_kst.strftime('%Y-%m-%d')} ({weekdays[now_kst.weekday()]})"
 
     print(f"🌅 모닝 브리핑 시작 ({now_kst.strftime('%Y-%m-%d %H:%M')})")
+    if usage_limit_active():
+        print("⏭️ 클로드 사용량 한도 마커 감지(2시간 이내) — 이번 회차 건너뜀", flush=True)
+        sys.exit(0)
     print(f"   채널: {', '.join(channels)}")
 
-    all_messages = await collect_all_messages(channels)
+    # 아침 한줄요약은 24h 요약이라 세션 구분이 불필요 → 타임스탬프 prefix 없이 원본 그대로
+    all_messages = await collect_all_messages(channels, timestamp=False)
     if not all_messages:
         print("⚠️  수집된 메시지 없음")
         sys.exit(0)
 
     print(f"   총 {len(all_messages)}개 메시지 수집")
 
-    print("  🤖 미국 증시 요약 중...")
-    us_text = await summarize_topic(all_messages, "us_stocks", "🇺🇸", date_str)
+    try:
+        print("  🤖 미국 증시 요약 중...")
+        us_text = await summarize_topic(all_messages, "us_stocks", "🇺🇸", date_str)
 
-    print("  🤖 크립토 요약 중...")
-    crypto_text = await summarize_topic(all_messages, "crypto", "₿", date_str)
+        print("  🤖 크립토 요약 중...")
+        crypto_text = await summarize_topic(all_messages, "crypto", "₿", date_str)
+    except UsageLimitError as e:
+        print(f"🚦 사용량 한도 도달: {e}", file=sys.stderr)
+        report_usage_limit("모닝 브리핑")
+        sys.exit(1)
+    except GenerationError as e:
+        print(f"❌ API/인증 오류 감지: {e}", file=sys.stderr)
+        report_generation_error("모닝 브리핑", str(e))
+        sys.exit(1)
 
     if args.no_send:
         print(f"\n{'━'*20}\n{us_text}\n")

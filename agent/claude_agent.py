@@ -6,6 +6,13 @@ Claude Agent SDK 기반 채팅 (Pro 요금제 사용 — 별도 API 키 불필�
 """
 
 import asyncio
+import fcntl
+import os
+import re
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
 from typing import AsyncGenerator
 
 from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions, AssistantMessage, TextBlock
@@ -21,7 +28,7 @@ SYSTEM_PROMPT = (
 )
 
 
-def build_options(model: str = "sonnet") -> ClaudeAgentOptions:
+def build_options(model: str = "sonnet", max_turns: int = 32) -> ClaudeAgentOptions:
     return ClaudeAgentOptions(
         system_prompt=SYSTEM_PROMPT,
         mcp_servers={"quant": quant_mcp},
@@ -31,8 +38,139 @@ def build_options(model: str = "sonnet") -> ClaudeAgentOptions:
         disallowed_tools=["WebSearch", "WebFetch"],
         model=model,
         permission_mode="bypassPermissions",  # 화이트리스트로만 도구 노출하므로 안전
-        max_turns=32,  # 국내 브리핑은 다종목·다채널이라 도구 호출이 많음 — 한도 여유 확보
+        max_turns=max_turns,  # 기본 32 — 도구 폭식 스크립트는 더 낮게 지정
     )
+
+
+# ── 사용량 한도 감지·전파 ────────────────────────────────────────────────────
+# 한도 도달 시: 재시도 금지 + 마커 기록 → 이후 스케줄 작업들이 마커를 보고 건너뜀.
+# 알림은 항상 개인 브리핑 봇으로만 (공개 채널 노출 금지).
+
+USAGE_MARKER = Path("/tmp/stock-claude-usage-limit")
+_USAGE_PAT = re.compile(r"usage limit|rate.?limit|limit reached|사용량 한도|한도에 도달", re.I)
+
+
+class GenerationError(RuntimeError):
+    """모델 호출이 정상 본문이 아닌 API/인증 오류 텍스트를 반환함 — 절대 발행 금지."""
+
+
+class UsageLimitError(GenerationError):
+    """Claude 사용량 한도 도달 — 재시도해도 소용없는 실패."""
+
+
+# 2026-07-21: OAuth 토큰이 일시적으로 무효화되며 "Failed to authenticate. API Error: 401 ..."
+# 텍스트가 정상 본문처럼 스트림에 실려 와 국내 브리핑이 그대로 구독자에게 발송된 사고 발생.
+# 사용량 한도 문구뿐 아니라 이런 API/인증 오류 문구도 전부 걸러내 발행을 막는다.
+_BAD_TEXT_PAT = re.compile(
+    r"usage limit|rate.?limit|limit reached|사용량 한도|한도에 도달"
+    r"|api error|authentication_error|failed to authenticate"
+    r"|invalid authentication|invalid api key|oauth (access|token)",
+    re.I,
+)
+
+
+def is_usage_limit_text(text: str) -> bool:
+    return bool(text) and bool(_USAGE_PAT.search(text))
+
+
+def is_bad_generation_text(text: str) -> bool:
+    """사용량 한도든 API/인증 오류든, 정상 본문이 아닌 오류 텍스트 여부."""
+    return bool(text) and bool(_BAD_TEXT_PAT.search(text))
+
+
+def check_generation_text(text: str) -> None:
+    """정상 본문이 아니면 적절한 예외를 던진다.
+
+    호출부는 반드시 UsageLimitError를 먼저 catch(2시간 스킵 마커 기록)하고,
+    그다음 GenerationError를 catch(발행 금지 + 오너 알림)해야 한다."""
+    if not text or not text.strip():
+        raise GenerationError("빈 응답")
+    if is_usage_limit_text(text):
+        raise UsageLimitError(text.strip()[:150])
+    if is_bad_generation_text(text):
+        raise GenerationError(text.strip()[:150])
+
+
+def mark_usage_limit() -> None:
+    try:
+        USAGE_MARKER.write_text(str(time.time()))
+    except Exception:
+        pass
+
+
+def usage_limit_active(max_age_sec: int = 7200) -> bool:
+    """최근 2시간 내 한도 마커가 찍혔으면 True — 이번 회차 생성을 건너뛴다."""
+    try:
+        return time.time() - float(USAGE_MARKER.read_text().strip()) < max_age_sec
+    except Exception:
+        return False
+
+
+def notify_owner(msg: str) -> None:
+    """개인 브리핑 봇으로만 알림. 실패해도 예외 전파하지 않음."""
+    import requests
+    token = os.environ.get("BRIEFING_BOT_TOKEN")
+    chat_id = os.environ.get("BRIEFING_CHAT_ID")
+    if not token or not chat_id:
+        return
+    for cid in chat_id.split(","):
+        if not cid.strip():
+            continue
+        try:
+            requests.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                data={"chat_id": cid.strip(), "text": msg},
+                timeout=10,
+            )
+        except Exception as e:
+            print(f"  ⚠️ 오너 알림 실패: {e}", file=sys.stderr)
+
+
+def report_usage_limit(job_label: str) -> None:
+    """한도 도달 처리: 마커 기록 + 개인 봇 1회 알림 (마커가 이미 신선하면 중복 알림 생략)."""
+    already = usage_limit_active()
+    mark_usage_limit()
+    if not already:
+        notify_owner(
+            f"🚦 클로드 사용량 한도 도달 ({job_label})\n"
+            f"앞으로 2시간 동안 예약된 생성 작업을 자동으로 건너뜁니다.\n"
+            f"한도 리셋 후 명령어로 수동 재생성할 수 있습니다."
+        )
+
+
+def report_generation_error(job_label: str, detail: str = "") -> None:
+    """사용량 한도가 아닌 API/인증 오류 등 — 발행은 절대 하지 않고 개인 봇으로만 알림.
+    보통 몇 분 내 자체 회복되는 OAuth 토큰 이슈라 스킵 마커는 두지 않는다."""
+    notify_owner(
+        f"⚠️ 생성 실패 — API/인증 오류로 추정 ({job_label})\n"
+        f"공개 발송은 건너뛰었습니다. 잠시 후 명령어로 재시도해보세요.\n"
+        f"상세: {detail[:150]}"
+    )
+
+
+@contextmanager
+def generation_lock(timeout_sec: int = 1800, poll_sec: int = 15):
+    """전 프로세스 공용 생성 락 — 브리핑·리포트가 겹쳐 돌며 서로 지연시키고
+    사용량을 몰아 쓰는 것을 방지. 선행 작업이 끝날 때까지 대기 후 진입."""
+    lock_file = open("/tmp/stock-claude-gen.lock", "w")
+    deadline = time.time() + timeout_sec
+    while True:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            if time.time() > deadline:
+                lock_file.close()
+                raise TimeoutError(f"생성 락 대기 {timeout_sec}s 초과 — 선행 작업이 끝나지 않음")
+            time.sleep(poll_sec)
+    try:
+        yield
+    finally:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
+        except Exception:
+            pass
+        lock_file.close()
 
 
 def recent_openings(blog_dir, n: int = 3) -> list[str]:

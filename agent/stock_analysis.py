@@ -23,7 +23,7 @@ import requests
 import pytz
 
 from claude_agent_sdk import ClaudeSDKClient, AssistantMessage, TextBlock
-from claude_agent import build_options
+from claude_agent import build_options, check_generation_text, GenerationError, UsageLimitError
 
 ENV_PATH = Path(__file__).parent / ".env"
 if ENV_PATH.exists():
@@ -467,6 +467,7 @@ async def generate_analysis(info: dict, context: str, date_str: str) -> tuple[st
                     tool_count += 1
                     print(f"  🔧 {getattr(block, 'name', '?')}", flush=True)
     text = "".join(chunks).strip()
+    check_generation_text(text)
     for marker in ["📌", "📊", "━"]:
         idx = text.find(marker)
         if idx >= 0:
@@ -601,6 +602,12 @@ async def run(query: str, send: bool = True,
     except asyncio.TimeoutError:
         msg = f"❌ {info['name']} 분석 생성 시간 초과(6분)"
         print(msg, file=sys.stderr)
+        if send and token and chat_id:
+            _send_chunks(msg, token, chat_id)
+        return 1
+    except (GenerationError, UsageLimitError) as e:
+        print(f"❌ API/인증 오류 감지: {e}", file=sys.stderr)
+        msg = f"❌ {info['name']} 분석 생성에 실패했습니다 (일시적 API 오류) — 잠시 후 다시 시도해주세요."
         if send and token and chat_id:
             _send_chunks(msg, token, chat_id)
         return 1

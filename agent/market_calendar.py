@@ -51,6 +51,29 @@ def _fmt(d: date) -> str:
     return f"{d.strftime('%m/%d')}({_WEEKDAYS[d.weekday()]})"
 
 
+def kr_holiday_name(d: date | None = None) -> str | None:
+    """해당 날짜가 국내 증시 휴장이면 사유 문자열, 개장일이면 None.
+
+    주말 + 법정 공휴일(대체공휴일 포함) 기준. 연말 폐장일(12/31) 포함.
+    임시공휴일·거래소 특별 휴장은 커버 못 하므로 그런 날은 브리핑이 빈 데이터로
+    스스로 건너뛰는 기존 가드(as_of 검사)가 이중 방어한다."""
+    import holidays
+    if d is None:
+        d = datetime.now(KST).date()
+    if d.weekday() == 5:
+        return "토요일"
+    if d.weekday() == 6:
+        return "일요일"
+    if d.month == 12 and d.day == 31:
+        return "연말 휴장일"
+    name = holidays.KR(years=d.year).get(d)
+    return name or None
+
+
+def is_kr_trading_day(d: date | None = None) -> bool:
+    return kr_holiday_name(d) is None
+
+
 def upcoming_macro(days: int = 7) -> list[str]:
     """오늘부터 N일 이내 매크로 이벤트 목록 (KST 기준 오늘 포함)."""
     today = datetime.now(KST).date()

@@ -23,6 +23,9 @@ import pytz
 from telethon import TelegramClient
 from telethon.tl.types import Channel, Chat
 from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions, AssistantMessage, TextBlock
+from claude_agent import (UsageLimitError, GenerationError, is_usage_limit_text,
+                          check_generation_text, usage_limit_active,
+                          report_usage_limit, report_generation_error)
 
 ENV_PATH = Path(__file__).parent / ".env"
 if ENV_PATH.exists():
@@ -110,7 +113,9 @@ async def _ask_claude(prompt: str) -> str:
                     for block in msg.content:
                         if isinstance(block, TextBlock) and block.text:
                             chunks.append(block.text)
-        return "".join(chunks).strip()
+        out = "".join(chunks).strip()
+        check_generation_text(out)
+        return out
 
     # 스트림 정지(한도·네트워크) 시 무한 대기 방지
     return await asyncio.wait_for(_run(), timeout=300)
@@ -189,6 +194,9 @@ async def main():
     date_str = f"{now_kst.strftime('%Y-%m-%d')} ({weekdays[now_kst.weekday()]})"
 
     print(f"📡 채널 브리핑 시작 ({now_kst.strftime('%Y-%m-%d %H:%M')})")
+    if usage_limit_active():
+        print("⏭️ 클로드 사용량 한도 마커 감지(2시간 이내) — 이번 회차 건너뜀", flush=True)
+        sys.exit(0)
     print(f"   대상: {', '.join(channels)}")
 
     messages_by_channel = await collect_messages(channels)
@@ -197,14 +205,23 @@ async def main():
         sys.exit(0)
 
     # 채널별 개별 요약
-    summaries: dict[str, str] = {}
-    for name, msgs in messages_by_channel.items():
-        print(f"  🤖 '{name}' 요약 중...")
-        summaries[name] = await summarize_channel(name, msgs)
+    try:
+        summaries: dict[str, str] = {}
+        for name, msgs in messages_by_channel.items():
+            print(f"  🤖 '{name}' 요약 중...")
+            summaries[name] = await summarize_channel(name, msgs)
 
-    # 전체 종합
-    print("  🤖 종합 요약 중...")
-    overall = await summarize_overall(summaries)
+        # 전체 종합
+        print("  🤖 종합 요약 중...")
+        overall = await summarize_overall(summaries)
+    except UsageLimitError as e:
+        print(f"🚦 사용량 한도 도달: {e}", file=sys.stderr)
+        report_usage_limit("채널 브리핑")
+        sys.exit(1)
+    except GenerationError as e:
+        print(f"❌ API/인증 오류 감지: {e}", file=sys.stderr)
+        report_generation_error("채널 브리핑", str(e))
+        sys.exit(1)
 
     # 출력 구성
     header = f"📡 *채널 브리핑*\n{date_str}"
