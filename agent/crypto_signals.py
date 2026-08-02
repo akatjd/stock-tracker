@@ -64,7 +64,13 @@ def fetch_signals() -> dict:
                        "vol": c.get("total_volume") or 0,
                        "rank": c.get("market_cap_rank")} for c in g[:8]]
 
-    # ⑤ 업비트 신규 상장 (한국 촉매)
+    # ⑤ 업비트 신규 상장 (한국 촉매) — 브리핑 전날/당일 상장만 (며칠 지난 건 제외)
+    from datetime import datetime, timedelta, timezone as _tz
+    KST = _tz(timedelta(hours=9))
+    now_kst = datetime.now(KST)
+    # "전날 상장" 기준: 어제 00:00(KST) 이후 공지만 포함 (그 이전은 제외)
+    cutoff = (now_kst - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+
     d = _get("https://api-manager.upbit.com/api/v1/announcements",
              os="web", page=1, per_page=20, category="trade")
     seen = set()
@@ -72,13 +78,25 @@ def fetch_signals() -> dict:
         t = n.get("title", "")
         if "신규 거래지원" not in t:
             continue
+        # 상장 공지 날짜 필터 — first_listed_at(KST) 이 cutoff 이후여야 함
+        raw = n.get("first_listed_at") or n.get("listed_at")
+        if not raw:
+            continue
+        try:
+            listed = datetime.fromisoformat(raw)
+            if listed.tzinfo is None:
+                listed = listed.replace(tzinfo=KST)
+        except (ValueError, TypeError):
+            continue
+        if listed < cutoff:
+            continue
         name = t.split("(")[0].strip()
         # 잡음 제거: 코인명만 (마켓/안내 등 키워드·과도한 길이 배제)
         if not name or len(name) > 12 or any(k in name for k in ("마켓", "안내", "거래지원")):
             continue
         if name not in seen:
             seen.add(name)
-            out["upbit"].append({"name": name})
+            out["upbit"].append({"name": name, "date": listed.strftime("%m/%d")})
     return out
 
 
@@ -94,14 +112,21 @@ def signals_context() -> str:
             f"{t['sym']}({t['chg']:+.0f}%)" if isinstance(t["chg"], (int, float)) else t["sym"]
             for t in s["trending"][:6]))
     if s["meme"]:
-        up = [m for m in s["meme"] if m["chg"] > 0][:5]
-        dn = [m for m in s["meme"] if m["chg"] <= 0][:2]
-        lines.append("[밈코인 24h] " + ", ".join(f"{m['sym']}({m['chg']:+.1f}%)" for m in up + dn))
+        # 급등 상위 + 급락 하위(가장 크게 빠진 것) 둘 다 노출 — 이유 규명 대상
+        movers = [m for m in s["meme"] if isinstance(m["chg"], (int, float))]
+        up = [m for m in movers if m["chg"] > 0][:5]
+        dn = [m for m in sorted(movers, key=lambda x: x["chg"]) if m["chg"] < -5][:3]
+        if up:
+            lines.append("[밈코인 급등 24h] " + ", ".join(f"{m['sym']}({m['chg']:+.1f}%)" for m in up))
+        if dn:
+            lines.append("[밈코인 급락 24h] " + ", ".join(f"{m['sym']}({m['chg']:+.1f}%)" for m in dn))
     if s["gainers"]:
         lines.append("[거래량 동반 급등 알트] " + ", ".join(
             f"{g['sym']}(+{g['chg']:.0f}%, vol ${g['vol']/1e6:.0f}M)" for g in s["gainers"][:6]))
     if s["upbit"]:
-        lines.append("[업비트 신규 상장] " + ", ".join(u["name"] for u in s["upbit"][:6]))
+        lines.append("[업비트 신규 상장(전날/당일)] " + ", ".join(
+            f"{u['name']}({u.get('date','')})" if u.get("date") else u["name"]
+            for u in s["upbit"][:6]))
     return "\n".join(lines)
 
 

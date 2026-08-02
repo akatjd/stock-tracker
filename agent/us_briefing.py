@@ -274,7 +274,7 @@ async def generate_blog(date_str: str, channel_ctx: str, channels: list[str], we
                     print(f"  🔧 {getattr(block, 'name', '?')}", flush=True)
 
     text = "".join(chunks).strip()
-    check_generation_text(text)
+    check_generation_text(text, require_markers=("📅", "📊", "🔥", "⭐", "💬", "🏷️"), min_markers=3)
     for marker in ["📌", "📅", "━"]:
         idx = text.find(marker)
         if idx >= 0:

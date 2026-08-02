@@ -247,7 +247,7 @@ async def generate_blog(date_str: str, channel_ctx: str, channels: list[str]) ->
                     print(f"  🔧 {getattr(block, 'name', '?')}", flush=True)
 
     text = "".join(chunks).strip()
-    check_generation_text(text)
+    check_generation_text(text, require_markers=("📅", "📊", "🔥", "⭐", "💬", "🏷️"), min_markers=3)
 
     # 앞쪽 진행 narration 제거: 📌(SEO제목) > 📅 > ━ 순서로 시작점 탐색
     for marker in ["📌", "📅", "━"]:

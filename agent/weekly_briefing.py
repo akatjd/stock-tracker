@@ -22,7 +22,8 @@ import requests
 import pytz
 
 from claude_agent_sdk import ClaudeSDKClient, AssistantMessage, TextBlock
-from claude_agent import build_options, start_watchdog, usage_limit_active, check_generation_text
+from claude_agent import (build_options, start_watchdog, usage_limit_active, check_generation_text,
+                          UsageLimitError, report_usage_limit)
 
 ENV_PATH = Path(__file__).parent / ".env"
 if ENV_PATH.exists():
@@ -303,6 +304,11 @@ async def main():
         print("❌ 생성 시간 초과(9분) — 중단", file=sys.stderr, flush=True)
         if not args.no_send:
             notify_failure("주간 브리핑 생성이 9분을 초과해 중단되었습니다 (생성 단계 hang).")
+        sys.exit(1)
+    except UsageLimitError as e:
+        # 마커를 남겨야 같은 날 이후 스케줄 작업들이 헛되이 재시도하지 않는다
+        print(f"🚦 사용량 한도 도달: {e}", file=sys.stderr, flush=True)
+        report_usage_limit("주간 브리핑")
         sys.exit(1)
     except Exception as e:
         err = str(e)

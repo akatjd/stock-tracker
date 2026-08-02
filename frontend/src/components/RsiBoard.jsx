@@ -134,7 +134,7 @@ export default function RsiBoard({ onSelectStock }) {
 
   useEffect(() => { load() }, [load])
   useEffect(() => {
-    const t = setInterval(() => load(), 10 * 60 * 1000)  // 캐시 주기와 동일
+    const t = setInterval(() => load(), 30 * 60 * 1000)  // 캐시 주기(30분)와 동일 — 야후 경합 방지
     return () => clearInterval(t)
   }, [load])
 
@@ -163,7 +163,7 @@ export default function RsiBoard({ onSelectStock }) {
         <button className="rsib-chip" onClick={() => load(true)} disabled={loading}>
           {loading ? '갱신 중…' : '🔄 새로고침'}
         </button>
-        {data && <span className="rsib-asof">기준 {data.as_of}</span>}
+        {data && <span className="rsib-asof">기준 {data.as_of}{data.stale ? ' · 브리핑 시간대(이전 데이터)' : ''}</span>}
       </div>
 
       {error && <div className="rsib-error">불러오기 실패: {error}</div>}

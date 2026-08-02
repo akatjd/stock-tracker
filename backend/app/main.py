@@ -43,6 +43,42 @@ scan_cache = {
 }
 
 
+# yfinance 캐시를 백엔드 전용 경로로 분리 — 브리핑 프로세스(kospi_card·treemap)의
+# yfinance와 공유 캐시를 두고 다투다 'unable to open database file' 잠금이 나던 문제 차단.
+#
+# 2026-08-02: 캐시를 /tmp 에 뒀더니 macOS 주기적 정리로 cookies.db 가 테이블 0개 상태로
+#   깨졌고("no such table: _cookieschema"), 전체 시세 조회가 하루 종일 실패했다.
+#   → OS가 건드리지 않는 ~/Library/Caches 하위로 옮기고, 시작 시 무결성 검사로 자가복구한다.
+def _init_yf_cache() -> str:
+    import sqlite3
+    from pathlib import Path as _Path
+    cache_dir = _Path.home() / "Library/Caches/stock-tracker/yf-backend"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    # 손상된 sqlite 캐시는 제거 — 남겨두면 yfinance가 계속 실패한다
+    for db in cache_dir.glob("*.db"):
+        try:
+            con = sqlite3.connect(db)
+            has_table = bool(con.execute(
+                "select name from sqlite_master where type='table' limit 1").fetchone())
+            con.close()
+            if has_table:
+                continue
+        except Exception:
+            pass
+        for p in cache_dir.glob(db.name + "*"):   # .db / -wal / -shm 함께 정리
+            p.unlink(missing_ok=True)
+        logger.warning(f"손상된 yfinance 캐시 제거: {db.name}")
+    return str(cache_dir)
+
+
+try:
+    import yfinance as _yf
+    _YF_CACHE_DIR = _init_yf_cache()
+    _yf.set_tz_cache_location(_YF_CACHE_DIR)
+except Exception as _e:
+    logger.warning(f"yfinance 캐시 초기화 실패(무시): {_e}")
+
+
 @app.get("/")
 async def root():
     """루트 엔드포인트"""
@@ -412,13 +448,15 @@ async def top_kr_change(
 
         symbols = [item["code"] + item["suffix"] for item in top]
         try:
-            data = yf.download(
-                symbols,
-                period="7d",   # 넉넉히 받아 마지막 2개 유효 종가로 계산 (2d는 날짜전환·지연 시 종목 대량 탈락)
-                interval="1d",
-                progress=False,
-                auto_adjust=True,
-            )
+            # RSI 대시보드 등 다른 무거운 야후 배치와 직렬화 (동시 폭주 방지)
+            with _YF_BATCH_LOCK:
+                data = yf.download(
+                    symbols,
+                    period="7d",   # 넉넉히 받아 마지막 2개 유효 종가로 계산 (2d는 날짜전환·지연 시 종목 대량 탈락)
+                    interval="1d",
+                    progress=False,
+                    auto_adjust=True,
+                )
         except Exception as e:
             logger.error(f"yf.download 실패: {e}")
             return None, []
@@ -582,6 +620,34 @@ _RSI_CRYPTO = [
 
 _RSI_DASH_CACHE: dict = {"ts": 0.0, "data": None}
 
+# 야후 파이낸스 대량 조회 직렬화 락 — RSI 대시보드·시총100위 배치가 동시에 야후를 때리면
+# rate-limit(reset/timeout/404 폭증) + yfinance 캐시 DB 잠금이 발생. 무거운 배치는 한 번에 하나만.
+import threading as _threading
+_YF_BATCH_LOCK = _threading.Lock()
+
+RSI_CACHE_TTL = 1800  # 30분
+
+# 스케줄 브리핑이 야후를 집중적으로 쓰는 시간대(KST) — 이때 대시보드 자동 갱신은 캐시로만 응답.
+# (명시적 refresh=True 이고 캐시가 비어있을 때만 예외적으로 조회)
+_BRIEFING_WINDOWS_KST = [
+    (6, 0, 6, 40),    # 일일리포트 + 크립토 브리핑 준비
+    (7, 0, 7, 35),    # 미국 브리핑
+    (12, 25, 12, 55), # 오전장 이슈 정리
+    (16, 0, 16, 25),  # 오후장 이슈 정리
+    (17, 0, 17, 55),  # 국내 마감 브리핑
+]
+
+
+def _in_briefing_window() -> bool:
+    import pytz
+    from datetime import datetime as _dt
+    now = _dt.now(pytz.timezone("Asia/Seoul"))
+    cur = now.hour * 60 + now.minute
+    for h1, m1, h2, m2 in _BRIEFING_WINDOWS_KST:
+        if h1 * 60 + m1 <= cur <= h2 * 60 + m2:
+            return True
+    return False
+
 
 def _rsi_batch(entries: list[tuple[str, str, str]], period: str = "6mo") -> list[dict]:
     """(yf심볼, 표시명, market) 목록 → RSI/가격/등락률.
@@ -678,13 +744,23 @@ def _kr_top_entries(limit: int = 100) -> list[tuple[str, str, str]]:
 
 @app.get("/api/v1/rsi/dashboard")
 async def rsi_dashboard(refresh: bool = Query(False, description="캐시 무시하고 재계산")):
-    """국내·미국·원자재·암호화폐 RSI 대시보드 (10분 캐시)."""
+    """국내·미국·원자재·암호화폐 RSI 대시보드 (30분 캐시, 브리핑 시간대엔 캐시 우선)."""
     import time as _time
     from datetime import datetime as _dt
 
     now = _time.time()
-    if not refresh and _RSI_DASH_CACHE["data"] and now - _RSI_DASH_CACHE["ts"] < 600:
-        return _RSI_DASH_CACHE["data"]
+    cached = _RSI_DASH_CACHE["data"]
+    fresh = cached and now - _RSI_DASH_CACHE["ts"] < RSI_CACHE_TTL
+
+    # 캐시가 유효하면 그대로. 브리핑 시간대엔 야후 경합을 피하려 오래된 캐시라도 우선 반환
+    # (캐시가 아예 없을 때만 조회) — refresh=True 여도 시간대 중엔 신선한 캐시면 재조회 안 함
+    if not refresh and fresh:
+        return cached
+    if _in_briefing_window() and cached:
+        stale = dict(cached)
+        stale["stale"] = True
+        stale["note"] = "브리핑 시간대라 야후 경합 방지를 위해 이전 데이터를 표시합니다."
+        return stale
 
     loop = asyncio.get_event_loop()
 
@@ -693,20 +769,22 @@ async def rsi_dashboard(refresh: bool = Query(False, description="캐시 무시�
         cm = [(s, n, "COMMODITY") for s, n in _RSI_COMMODITY]
         cr = [(s, n, "CRYPTO") for s, n in _RSI_CRYPTO]
         groups: dict[str, list] = {}
-        # 동시 다운로드가 많으면 야후 스로틀에 걸려 누락이 늘어남 → 2개 그룹씩
-        with ThreadPoolExecutor(max_workers=2) as ex:
-            futs = {
-                "kr": ex.submit(lambda: _rsi_batch(_kr_top_entries(100))),
-                "us": ex.submit(_rsi_batch, us),
-                "commodity": ex.submit(_rsi_batch, cm),
-                "crypto": ex.submit(_rsi_batch, cr),
-            }
-            for key, fut in futs.items():
-                try:
-                    groups[key] = fut.result(timeout=180)
-                except Exception as e:
-                    logger.error(f"RSI 그룹 {key} 실패: {e}")
-                    groups[key] = []
+        # 야후 배치 락으로 다른 무거운 조회(시총100위 등)와 직렬화
+        with _YF_BATCH_LOCK:
+            # 동시 다운로드가 많으면 야후 스로틀에 걸려 누락이 늘어남 → 2개 그룹씩
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                futs = {
+                    "kr": ex.submit(lambda: _rsi_batch(_kr_top_entries(100))),
+                    "us": ex.submit(_rsi_batch, us),
+                    "commodity": ex.submit(_rsi_batch, cm),
+                    "crypto": ex.submit(_rsi_batch, cr),
+                }
+                for key, fut in futs.items():
+                    try:
+                        groups[key] = fut.result(timeout=180)
+                    except Exception as e:
+                        logger.error(f"RSI 그룹 {key} 실패: {e}")
+                        groups[key] = []
         return groups
 
     groups = await loop.run_in_executor(None, _fetch_all)
@@ -1109,6 +1187,109 @@ async def crypto_market():
     loop = asyncio.get_event_loop()
     data = await loop.run_in_executor(None, stock_service.get_crypto_market)
     return data
+
+
+# ── 매크로 스냅샷 ─────────────────────────────────────────────────────────────
+# 환율·금리·달러인덱스·원자재·변동성 — 경제 채널용 데일리 스냅샷 데이터.
+# (그룹, yf심볼, 표시명, 단위) — 단위: won/rate(%)/idx/usd
+_MACRO_ITEMS = [
+    ("fx",        "USDKRW=X",   "달러/원",    "won"),
+    ("fx",        "EURUSD=X",   "유로/달러",  "raw"),
+    ("fx",        "JPY=X",      "달러/엔",    "raw2"),
+    ("fx",        "DX-Y.NYB",   "달러인덱스", "idx"),
+    ("rate",      "^TNX",       "美 10년물",  "rate"),
+    ("rate",      "^FVX",       "美 5년물",   "rate"),
+    ("rate",      "^TYX",       "美 30년물",  "rate"),
+    ("commodity", "GC=F",       "금",         "usd"),
+    ("commodity", "SI=F",       "은",         "usd"),
+    ("commodity", "CL=F",       "WTI 유가",   "usd"),
+    ("commodity", "BZ=F",       "브렌트유",   "usd"),
+    ("vol",       "^VIX",       "VIX",        "idx"),
+]
+
+_MACRO_CACHE: dict = {"ts": 0.0, "data": None}
+
+
+@app.get("/api/v1/market/macro")
+async def market_macro(refresh: bool = Query(False, description="캐시 무시하고 재조회")):
+    """환율·금리·달러인덱스·원자재·VIX 스냅샷 (10분 캐시).
+
+    각 항목: 현재값, 전일 대비 변화(절대/％), 5거래일 추세."""
+    import time as _time
+    from datetime import datetime as _dt
+    import yfinance as yf
+
+    now = _time.time()
+    if not refresh and _MACRO_CACHE["data"] and now - _MACRO_CACHE["ts"] < 600:
+        return _MACRO_CACHE["data"]
+
+    loop = asyncio.get_event_loop()
+
+    def _fetch():
+        syms = [it[1] for it in _MACRO_ITEMS]
+        try:
+            # 다른 무거운 야후 배치와 직렬화 (rate-limit 회피)
+            with _YF_BATCH_LOCK:
+                data = yf.download(syms, period="14d", interval="1d",
+                                   progress=False, auto_adjust=True)
+        except Exception as e:
+            logger.error(f"매크로 배치 조회 실패: {e}")
+            return {}
+        if data.empty or "Close" not in data.columns:
+            return {}
+        close = data["Close"]
+
+        def _series(sym):
+            """배치에서 빠진 심볼은 개별 조회로 보완 (야후 배치 누락 대응)."""
+            try:
+                col = (close[sym] if hasattr(close, "columns") else close).dropna()
+                if len(col) >= 2:
+                    return col
+            except Exception:
+                pass
+            try:
+                one = yf.download(sym, period="14d", interval="1d",
+                                  progress=False, auto_adjust=True)
+                if not one.empty and "Close" in one.columns:
+                    col = one["Close"].dropna()
+                    if hasattr(col, "columns"):
+                        col = col.iloc[:, 0].dropna()
+                    return col if len(col) >= 2 else None
+            except Exception:
+                pass
+            return None
+
+        groups: dict[str, list] = {"fx": [], "rate": [], "commodity": [], "vol": []}
+        as_of = None
+        for group, sym, name, unit in _MACRO_ITEMS:
+            try:
+                col = _series(sym)
+                if col is None or len(col) < 2:
+                    continue
+                curr, prev = float(col.iloc[-1]), float(col.iloc[-2])
+                if as_of is None:
+                    as_of = col.index[-1].date().isoformat()
+                # 금리는 %p 변화가 의미 있으므로 절대차도 함께 제공
+                groups[group].append({
+                    "symbol": sym,
+                    "name": name,
+                    "unit": unit,
+                    "value": round(curr, 4 if curr < 10 else 2),
+                    "change": round(curr - prev, 4 if abs(curr - prev) < 1 else 2),
+                    "change_pct": round((curr / prev - 1) * 100, 2) if prev else None,
+                    "trend": [round(float(v), 4 if float(v) < 10 else 2) for v in col.tail(5)],
+                })
+            except Exception:
+                continue
+        return {"as_of": as_of, "groups": groups}
+
+    result = await loop.run_in_executor(None, _fetch)
+    if not result or not any(result.get("groups", {}).values()):
+        return {"as_of": None, "groups": {}, "error": "매크로 데이터 조회 실패"}
+    result["fetched_at"] = _dt.now().strftime("%Y-%m-%d %H:%M")
+    _MACRO_CACHE["ts"] = now
+    _MACRO_CACHE["data"] = result
+    return result
 
 
 @app.get("/api/v1/dashboard/stream")

@@ -317,8 +317,18 @@ async def handle_blog(token: str, chat_id: int) -> None:
 
 
 async def _revise_with_claude(original: str, instruction: str) -> str:
-    """Claude SDK로 블로그 텍스트 수정. 수정된 전문 반환."""
+    """Claude SDK로 블로그 텍스트 수정. 수정된 전문 반환.
+
+    KR/US/크립토 수정 명령이 전부 이 함수 하나를 거치므로, 사용량 한도 감지·
+    스케줄 브리핑과의 동시 실행 방지를 여기 한 곳에만 넣으면 셋 다 커버된다.
+    """
     from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions, AssistantMessage, TextBlock
+    from claude_agent import (usage_limit_active, check_generation_text, UsageLimitError,
+                              report_usage_limit, generation_lock)
+
+    # 스케줄 브리핑이 방금 한도를 쳤으면(마커 2시간 이내) 여기서도 바로 건너뛴다.
+    if usage_limit_active():
+        raise UsageLimitError("클로드 사용량 한도로 수정을 건너뛰었습니다. 잠시 후(최대 2시간) 다시 시도해주세요.")
 
     options = ClaudeAgentOptions(
         permission_mode="bypassPermissions",
@@ -341,9 +351,22 @@ async def _revise_with_claude(original: str, instruction: str) -> str:
                             chunks.append(block.text)
         return "".join(chunks).strip()
 
-    # CLI 스트림이 멈추면(사용량 한도·네트워크) 락을 쥔 채 무한 대기 → 봇 먹통.
-    # 반드시 시간 제한으로 끊는다.
-    return await asyncio.wait_for(_run(), timeout=420)
+    try:
+        # 스케줄 브리핑과 동시에 돌며 사용량을 몰아 쓰는 것을 방지 — 선행 생성이 있으면 대기
+        with generation_lock(timeout_sec=420):
+            # CLI 스트림이 멈추면(사용량 한도·네트워크) 락을 쥔 채 무한 대기 → 봇 먹통.
+            # 반드시 시간 제한으로 끊는다.
+            text = await asyncio.wait_for(_run(), timeout=420)
+    except TimeoutError as e:
+        # generation_lock 대기 타임아웃 — Claude는 호출되지 않았으므로 한도 소모 없음
+        raise RuntimeError("다른 생성 작업이 밀려 있어 대기 중 시간 초과됐습니다. 잠시 후 다시 시도해주세요.") from e
+
+    try:
+        check_generation_text(text)
+    except UsageLimitError:
+        report_usage_limit("블로그 수정")
+        raise
+    return text
 
 
 async def handle_blog_revise(token: str, chat_id: int, instruction: str) -> None:

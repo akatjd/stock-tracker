@@ -16,6 +16,28 @@ from pathlib import Path
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 
+# yfinance 캐시를 프로세스별로 격리 — 백엔드/다른 브리핑과 공유 캐시 잠금 경합 방지.
+# /tmp 는 macOS 주기 정리로 DB가 깨지므로(2026-08-02 'no such table: _cookieschema')
+# ~/Library/Caches 하위를 쓰고, 하루 지난 PID 캐시는 정리한다.
+try:
+    import os as _os, time as _time, shutil as _shutil, yfinance as _yf
+    from pathlib import Path as _Path
+    _base = _Path.home() / "Library/Caches/stock-tracker"
+    _base.mkdir(parents=True, exist_ok=True)
+    for _d in _base.glob("yf-pid-*"):          # 종료된 프로세스의 오래된 캐시 청소
+        try:
+            if _time.time() - _d.stat().st_mtime > 86400:
+                _shutil.rmtree(_d, ignore_errors=True)
+        except Exception:
+            pass
+    _yfc = _base / f"yf-pid-{_os.getpid()}"
+    _shutil.rmtree(_yfc, ignore_errors=True)
+    _yfc.mkdir(parents=True, exist_ok=True)
+    _yf.set_tz_cache_location(str(_yfc))
+except Exception:
+    pass
+
+
 _executor = ThreadPoolExecutor(max_workers=6)
 
 # 색상 전역 — generate_cards() 에서 시장별 오버라이드

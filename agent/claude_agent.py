@@ -47,7 +47,42 @@ def build_options(model: str = "sonnet", max_turns: int = 32) -> ClaudeAgentOpti
 # 알림은 항상 개인 브리핑 봇으로만 (공개 채널 노출 금지).
 
 USAGE_MARKER = Path("/tmp/stock-claude-usage-limit")
-_USAGE_PAT = re.compile(r"usage limit|rate.?limit|limit reached|사용량 한도|한도에 도달", re.I)
+
+# 2026-07-21: OAuth 토큰 무효화로 "Failed to authenticate. API Error: 401 ..." 텍스트가
+#             정상 본문처럼 스트림에 실려 와 국내 브리핑이 구독자에게 발송된 사고.
+# 2026-07-27: 반대 방향 오진 발생 — 모델이 도구 실패를 설명하며 'rate limit' 같은 표현을
+#             본문에 쓴 것을 실제 한도로 오판해 2시간 스킵 마커가 찍히고, 그 결과
+#             크립토 브리핑(06:30)이 조용히 건너뛰어졌다.
+# → 단순 단어 포함이 아니라 '오류 페이로드의 구조적 시그니처 + 짧은 길이'로 판정한다.
+#   정상 본문은 길고 섹션 마커를 갖는 반면, 오류 응답은 짧고 정형화돼 있다.
+
+_ERR_MAX_LEN = 600          # 이보다 길면 정상 본문으로 간주 (오류 페이로드는 짧다)
+_CONTENT_MARKERS = ("📌", "📅", "🪙", "📊", "🔥", "⭐", "🚀", "💬", "🏷️", "━")
+
+# 진짜 사용량 한도 응답에만 나타나는 문구
+_USAGE_SIGS = re.compile(
+    r"usage limit reached"
+    r"|claude ai usage limit"
+    r"|rate_limit_error"
+    r"|rate limit exceeded"
+    r"|limit will reset at"
+    r"|사용량 한도에 도달",
+    re.I,
+)
+
+# 진짜 API/인증 오류 응답에만 나타나는 문구
+_API_ERR_SIGS = re.compile(
+    r"^\s*failed to authenticate"
+    r"|api error:\s*\d{3}"
+    r"|\"type\"\s*:\s*\"(authentication_error|rate_limit_error|permission_error"
+    r"|invalid_request_error|api_error|overloaded_error)\""
+    r"|invalid authentication credentials"
+    r"|invalid x-api-key"
+    r"|invalid api key"
+    r"|oauth (?:access )?token (?:has )?expired"
+    r"|oauth access to this resource",
+    re.I,
+)
 
 
 class GenerationError(RuntimeError):
@@ -58,28 +93,59 @@ class UsageLimitError(GenerationError):
     """Claude 사용량 한도 도달 — 재시도해도 소용없는 실패."""
 
 
-# 2026-07-21: OAuth 토큰이 일시적으로 무효화되며 "Failed to authenticate. API Error: 401 ..."
-# 텍스트가 정상 본문처럼 스트림에 실려 와 국내 브리핑이 그대로 구독자에게 발송된 사고 발생.
-# 사용량 한도 문구뿐 아니라 이런 API/인증 오류 문구도 전부 걸러내 발행을 막는다.
-_BAD_TEXT_PAT = re.compile(
-    r"usage limit|rate.?limit|limit reached|사용량 한도|한도에 도달"
-    r"|api error|authentication_error|failed to authenticate"
-    r"|invalid authentication|invalid api key|oauth (access|token)",
-    re.I,
-)
+def _looks_like_content(text: str) -> bool:
+    """정상 생성 본문으로 보이는지 — 길거나 섹션 마커를 포함하면 본문."""
+    if len(text) > _ERR_MAX_LEN:
+        return True
+    return any(m in text for m in _CONTENT_MARKERS)
 
 
 def is_usage_limit_text(text: str) -> bool:
-    return bool(text) and bool(_USAGE_PAT.search(text))
+    """실제 사용량 한도 응답 여부. 본문에서 단순 언급된 경우는 False."""
+    if not text or not text.strip():
+        return False
+    if _looks_like_content(text):
+        return False
+    return bool(_USAGE_SIGS.search(text))
 
 
 def is_bad_generation_text(text: str) -> bool:
     """사용량 한도든 API/인증 오류든, 정상 본문이 아닌 오류 텍스트 여부."""
-    return bool(text) and bool(_BAD_TEXT_PAT.search(text))
+    if not text or not text.strip():
+        return False
+    if _looks_like_content(text):
+        return False
+    return bool(_USAGE_SIGS.search(text) or _API_ERR_SIGS.search(text))
 
 
-def check_generation_text(text: str) -> None:
+# 2026-08-02: 시세 도구가 전부 실패하자 모델이 본문 대신
+#   "죄송합니다… 데이터 조회 도구들이 모두 실패하고 있습니다 … 어떻게 진행할까요?"
+#   라는 안내문을 냈고, 그게 그대로 구독자 채널에 발송됐다.
+#   → 모델이 '작성 거부/도구 실패 보고'를 한 경우도 발행 금지 대상으로 잡는다.
+_REFUSAL_PAT = re.compile(
+    r"죄송합니다"
+    r"|작성할 수 없"
+    r"|조회 도구가 (?:모두 )?실패"
+    r"|도구들이 모두 실패"
+    r"|데이터 조회 도구"
+    r"|어떻게 진행할까요"
+    r"|다시 시도해\s?주세요"
+    r"|수동 데이터 제공"
+    r"|조회 불가",
+    re.I,
+)
+
+
+def is_refusal_text(text: str) -> bool:
+    """모델이 본문 대신 실패 안내·작성 거부를 낸 경우."""
+    return bool(text) and bool(_REFUSAL_PAT.search(text))
+
+
+def check_generation_text(text: str, require_markers: tuple = (), min_markers: int = 2) -> None:
     """정상 본문이 아니면 적절한 예외를 던진다.
+
+    require_markers 를 주면 해당 섹션 마커가 min_markers 개 이상 있어야 정상으로 본다
+    (구조가 무너진 응답이 그대로 발행되는 것을 막는 최후 방어선).
 
     호출부는 반드시 UsageLimitError를 먼저 catch(2시간 스킵 마커 기록)하고,
     그다음 GenerationError를 catch(발행 금지 + 오너 알림)해야 한다."""
@@ -89,6 +155,13 @@ def check_generation_text(text: str) -> None:
         raise UsageLimitError(text.strip()[:150])
     if is_bad_generation_text(text):
         raise GenerationError(text.strip()[:150])
+    if is_refusal_text(text):
+        raise GenerationError(f"모델이 본문 대신 실패 안내를 반환: {text.strip()[:150]}")
+    if require_markers:
+        hit = sum(1 for m in require_markers if m in text)
+        if hit < min_markers:
+            raise GenerationError(
+                f"본문 구조 붕괴(섹션 마커 {hit}/{min_markers}): {text.strip()[:150]}")
 
 
 def mark_usage_limit() -> None:

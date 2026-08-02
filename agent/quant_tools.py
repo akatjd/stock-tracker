@@ -26,9 +26,29 @@ def _err(text: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": f"오류: {text}"}], "is_error": True}
 
 
+def _nodata(text: str) -> dict[str, Any]:
+    """'그 심볼에는 데이터가 없다'는 정상적인 조회 결과 — is_error 를 붙이지 않는다.
+
+    상장폐지·소형 밈코인처럼 데이터 소스에 아예 없는 종목을 조회하면 예전엔
+    is_error 로 반환했는데, 이게 도구 실패로 집계돼 PostToolUseFailure 훅 알림이
+    쏟아졌다(2026-07-28). 모델은 '없음'만 알면 넘어가므로 실패로 처리하지 않는다."""
+    return {"content": [{"type": "text", "text": text}]}
+
+
+# 데이터 소스에 해당 종목이 없을 때의 백엔드 응답 — 인프라 장애와 구분한다.
+_NODATA_HINTS = ("찾을 수 없", "데이터가 부족", "유효한 데이터가 부족", "not found", "no data")
+
+
+def _is_nodata(msg: str) -> bool:
+    m = str(msg).lower()
+    return any(h.lower() in m for h in _NODATA_HINTS)
+
+
 def _get_json(path: str, params: dict, tries: int = 3, timeout: int = 20) -> dict:
     """백엔드 GET + 재시도. 외부 시세 서버의 일시 장애(DNS·타임아웃)가 브리핑 전체를
-    '조회불가'로 만들지 않도록, 실패·error 응답 시 잠깐 쉬고 다시 시도한다."""
+    '조회불가'로 만들지 않도록, 실패·error 응답 시 잠깐 쉬고 다시 시도한다.
+
+    단 '데이터 없음'은 재시도해도 결과가 같으므로 즉시 반환한다(불필요한 6초 지연 방지)."""
     import time
     last: Exception | dict = {}
     for i in range(tries):
@@ -36,6 +56,8 @@ def _get_json(path: str, params: dict, tries: int = 3, timeout: int = 20) -> dic
             r = requests.get(f"{BASE_URL}{path}", params=params, timeout=timeout)
             d = r.json()
             if isinstance(d, dict) and d.get("error"):
+                if _is_nodata(d["error"]):
+                    return d          # 재시도 무의미 — 그대로 반환
                 last = d
             else:
                 return d
@@ -58,7 +80,10 @@ async def get_stock_rsi(args):
             {"market": args["market"], "period": "3mo", "interval": "1d"},
         )
         if d.get("error"):
-            return _err(d["error"])
+            msg = d["error"]
+            if _is_nodata(msg):
+                return _nodata(f"{args['symbol']}: 데이터 소스에 시세가 없습니다 (상장폐지·미지원 종목). 건너뛰세요.")
+            return _err(msg)
         return _ok(
             f"{d.get('name', args['symbol'])} ({args['symbol']}, {args['market']})\n"
             f"  현재가: {d.get('current_price'):,}\n"
@@ -138,6 +163,8 @@ async def run_backtest(args):
         )
         d = r.json()
         if "error" in d:
+            if _is_nodata(d["error"]):
+                return _nodata(f"{args.get('symbol', '해당 종목')}: 데이터 소스에 자료가 없습니다. 건너뛰세요.")
             return _err(d["error"])
         cur = "₩" if d.get("is_korean") else "$"
         ret = d.get("total_return_percent", 0)
@@ -166,6 +193,8 @@ async def get_news(args):
         )
         d = r.json()
         if "error" in d:
+            if _is_nodata(d["error"]):
+                return _nodata(f"{args.get('symbol', '해당 종목')}: 데이터 소스에 자료가 없습니다. 건너뛰세요.")
             return _err(d["error"])
         news = d.get("news", [])[: args.get("limit", 5)]
         if not news:
@@ -192,6 +221,8 @@ async def get_financials(args):
         )
         d = r.json()
         if "error" in d:
+            if _is_nodata(d["error"]):
+                return _nodata(f"{args.get('symbol', '해당 종목')}: 데이터 소스에 자료가 없습니다. 건너뛰세요.")
             return _err(d["error"])
         f = d.get("financials", {})
         if not f.get("available"):

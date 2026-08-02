@@ -344,12 +344,12 @@ async def main():
                 print(f"⚠️  {label} 오류: {e}", file=sys.stderr, flush=True)
                 return False
 
-        run_script("📡 채널 브리핑", Path(__file__).parent / "channel_report.py")
-        run_script("🌅 모닝 브리핑", Path(__file__).parent / "morning_briefing.py")
+        # 📡 채널 브리핑: 효용이 낮아 발송 비활성화 (2026-07-24). 재활성화하려면 아래 주석 해제.
+        # run_script("📡 채널 브리핑", Path(__file__).parent / "channel_report.py")
 
-        # 경제 캘린더 — 월요일에만
-        if datetime.now().weekday() == 0:
-            run_script("📅 경제 캘린더", Path(__file__).parent / "economic_calendar.py")
+        # 🌅 모닝 브리핑 / 📅 경제 캘린더는 2026-07-27부터 각자 launchd 잡으로 분리.
+        #   (이 리포트가 한도·오류로 조기 종료되면 뒤따르던 브리핑이 조용히 누락되던 문제)
+        #   com.stock.morningbriefing (06:15), com.stock.econcalendar (월 06:20)
 
 
 if __name__ == "__main__":

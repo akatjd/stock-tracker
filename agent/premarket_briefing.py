@@ -24,7 +24,8 @@ import pytz
 
 from claude_agent_sdk import ClaudeSDKClient, AssistantMessage, TextBlock
 from claude_agent import (build_options, start_watchdog, usage_limit_active,
-                          check_generation_text, GenerationError, notify_owner)
+                          check_generation_text, GenerationError, UsageLimitError,
+                          notify_owner, report_usage_limit, generation_lock)
 import market_calendar
 
 ENV_PATH = Path(__file__).parent / ".env"
@@ -110,7 +111,7 @@ async def generate_preview(date_str: str, events_block: str = "") -> str:
                     print(f"  🔧 {getattr(block, 'name', '?')}", flush=True)
 
     text = "".join(chunks).strip()
-    check_generation_text(text)
+    check_generation_text(text, require_markers=("🌅", "💵", "🪙", "💱", "📌"), min_markers=3)
     for marker in ["🌅", "💵", "━"]:
         idx = text.find(marker)
         if idx > 0:
@@ -151,7 +152,10 @@ async def main():
         print("⏭️ 클로드 사용량 한도 마커 감지(2시간 이내) — 이번 회차 건너뜀", flush=True)
         sys.exit(0)
     # asyncio 타임아웃이 SDK 취소 흡수로 무력화될 수 있어 프로세스 데드라인 별도 설치
-    start_watchdog(1800, "프리마켓 프리뷰 파이프라인 30분 초과", notify=None)
+    start_watchdog(
+        1800, "프리마켓 프리뷰 파이프라인 30분 초과",
+        notify=lambda: notify_owner("❌ 프리마켓 프리뷰가 30분을 초과해 강제 종료되었습니다 (워치독)."),
+    )
 
 
     print("🗓️ 예정 이벤트 조회 중...", flush=True)
@@ -163,13 +167,25 @@ async def main():
         print(f"  ⚠️ 캘린더 조회 실패 (이벤트 없이 진행): {e}", flush=True)
 
     try:
-        text = await asyncio.wait_for(generate_preview(date_str, events), timeout=540)
+        # 다른 스케줄 브리핑과 동시에 돌며 사용량을 몰아 쓰는 것을 방지
+        with generation_lock():
+            text = await asyncio.wait_for(generate_preview(date_str, events), timeout=540)
+    except TimeoutError as e:
+        print(f"❌ {e}", file=sys.stderr, flush=True)
+        notify_owner(f"⚠️ 프리마켓 프리뷰: 선행 생성 작업이 끝나지 않아 대기 중 타임아웃됐습니다.\n{str(e)[:150]}")
+        sys.exit(1)
     except asyncio.TimeoutError:
         print("❌ 생성 시간 초과(9분) — 중단", file=sys.stderr, flush=True)
+        notify_owner("⚠️ 프리마켓 프리뷰 생성이 9분을 초과해 중단되었습니다.")
+        sys.exit(1)
+    except UsageLimitError as e:
+        # 마커를 남겨야 이후 09~15시 krsurge 등 다른 스케줄 작업들이 헛되이 재시도하지 않는다
+        print(f"🚦 사용량 한도 도달: {e}", file=sys.stderr, flush=True)
+        report_usage_limit("프리마켓 프리뷰")
         sys.exit(1)
     except GenerationError as e:
-        print(f"❌ API/인증 오류 감지: {e}", file=sys.stderr, flush=True)
-        notify_owner(f"⚠️ 프리마켓 프리뷰 생성 실패(API/인증 오류) — 발송 건너뜀\n{str(e)[:150]}")
+        print(f"❌ 생성 실패(오류 응답·구조 붕괴): {e}", file=sys.stderr, flush=True)
+        notify_owner(f"⚠️ 프리마켓 프리뷰 생성 실패 — 공개 발송 건너뜀\n{str(e)[:200]}")
         sys.exit(1)
     except Exception as e:
         print(f"❌ 생성 실패: {e}", file=sys.stderr, flush=True)

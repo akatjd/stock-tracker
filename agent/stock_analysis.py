@@ -23,7 +23,8 @@ import requests
 import pytz
 
 from claude_agent_sdk import ClaudeSDKClient, AssistantMessage, TextBlock
-from claude_agent import build_options, check_generation_text, GenerationError, UsageLimitError
+from claude_agent import (build_options, check_generation_text, GenerationError, UsageLimitError,
+                          usage_limit_active, report_usage_limit, generation_lock)
 
 ENV_PATH = Path(__file__).parent / ".env"
 if ENV_PATH.exists():
@@ -542,6 +543,15 @@ async def run(query: str, send: bool = True,
     if send and (not token or not chat_id):
         token, chat_id = _bot_creds()
 
+    # 스케줄 브리핑이 방금 한도를 쳤으면(마커 2시간 이내) 이 대화형 명령도 바로 건너뛴다.
+    # 여기서 막지 않으면 유저가 재시도할 때마다 API를 다시 두드려 한도 상태를 계속 재확인시킨다.
+    if usage_limit_active():
+        msg = "🚦 클로드 사용량 한도로 잠시 분석을 쉬는 중입니다. 잠시 후(최대 2시간) 다시 시도해주세요."
+        print(f"⏭️ 사용량 한도 마커 감지 — 분석 건너뜀 ({query})", flush=True)
+        if send and token and chat_id:
+            _send_chunks(msg, token, chat_id)
+        return 1
+
     info = resolve_symbol(query)
     if not info:
         msg = f"❌ '{query}' 종목을 찾을 수 없습니다."
@@ -598,14 +608,30 @@ async def run(query: str, send: bool = True,
 
     print("🤖 심층 분석 생성 중...", flush=True)
     try:
-        text, tools = await asyncio.wait_for(generate_analysis(info, context, date_str), timeout=360)
+        # 스케줄 브리핑과 동시에 돌면서 사용량을 몰아 쓰는 것을 방지 — 선행 생성이 있으면 대기
+        with generation_lock(timeout_sec=360):
+            text, tools = await asyncio.wait_for(generate_analysis(info, context, date_str), timeout=360)
+    except TimeoutError as e:
+        # generation_lock 대기 타임아웃(선행 작업이 안 끝남) — Claude는 아예 호출되지 않았으므로 한도 소모 없음
+        msg = f"⏳ {info['name']} 분석 대기열이 밀려 있습니다. 잠시 후 다시 시도해주세요."
+        print(f"❌ {e}", file=sys.stderr)
+        if send and token and chat_id:
+            _send_chunks(msg, token, chat_id)
+        return 1
     except asyncio.TimeoutError:
         msg = f"❌ {info['name']} 분석 생성 시간 초과(6분)"
         print(msg, file=sys.stderr)
         if send and token and chat_id:
             _send_chunks(msg, token, chat_id)
         return 1
-    except (GenerationError, UsageLimitError) as e:
+    except UsageLimitError as e:
+        print(f"🚦 사용량 한도 도달: {e}", file=sys.stderr)
+        report_usage_limit(f"종목 분석({info['name']})")
+        msg = f"🚦 클로드 사용량 한도로 {info['name']} 분석을 완료하지 못했습니다. 잠시 후(최대 2시간) 다시 시도해주세요."
+        if send and token and chat_id:
+            _send_chunks(msg, token, chat_id)
+        return 1
+    except GenerationError as e:
         print(f"❌ API/인증 오류 감지: {e}", file=sys.stderr)
         msg = f"❌ {info['name']} 분석 생성에 실패했습니다 (일시적 API 오류) — 잠시 후 다시 시도해주세요."
         if send and token and chat_id:
