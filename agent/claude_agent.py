@@ -130,15 +130,44 @@ _REFUSAL_PAT = re.compile(
     r"|데이터 조회 도구"
     r"|어떻게 진행할까요"
     r"|다시 시도해\s?주세요"
-    r"|수동 데이터 제공"
-    r"|조회 불가",
+    r"|수동 데이터 제공",
+    # '조회 불가' 단독은 여기서 빼고 아래 자리표시자 카운트로 처리한다 —
+    # 코인 하나 RSI가 안 잡혔다고 브리핑 전체를 막으면 구독자가 아무것도 못 받는다.
     re.I,
 )
+
+
+# 2026-08-02 추가 사고: 구조는 멀쩡한데 데이터만 비어, 모델이 본문 끝에
+#   "※ 도구 오류로 실시간 응답 불가 … 발행 전 수동으로 보완하시길 권장드립니다" 라는
+#   운영자용 안내를 붙인 브리핑이 그대로 나갔다. 이런 메타 코멘트는 구독자용 콘텐츠가 아니다.
+_OPERATOR_NOTE_PAT = re.compile(
+    r"발행 전"
+    r"|수동으로 보완"
+    r"|권장드립니다"
+    r"|도구 오류로"
+    r"|응답 불가"
+    r"|추측으로 (?:작성|수치)",
+    re.I,
+)
+
+# 데이터가 광범위하게 빠진 상태 — 자리표시자가 여러 번 등장하면 발행하지 않는다.
+_PLACEHOLDER_PAT = re.compile(r"집계 불가|조회 불가|확인 불가|데이터 없음|수집 실패", re.I)
+_PLACEHOLDER_LIMIT = 3
 
 
 def is_refusal_text(text: str) -> bool:
     """모델이 본문 대신 실패 안내·작성 거부를 낸 경우."""
     return bool(text) and bool(_REFUSAL_PAT.search(text))
+
+
+def is_operator_note_text(text: str) -> bool:
+    """구독자가 아니라 운영자에게 말하는 메타 코멘트가 섞인 경우."""
+    return bool(text) and bool(_OPERATOR_NOTE_PAT.search(text))
+
+
+def count_placeholders(text: str) -> int:
+    """'집계 불가' 류 자리표시자 개수 — 데이터 광범위 결손 판단용."""
+    return len(_PLACEHOLDER_PAT.findall(text or ""))
 
 
 def check_generation_text(text: str, require_markers: tuple = (), min_markers: int = 2) -> None:
@@ -157,6 +186,11 @@ def check_generation_text(text: str, require_markers: tuple = (), min_markers: i
         raise GenerationError(text.strip()[:150])
     if is_refusal_text(text):
         raise GenerationError(f"모델이 본문 대신 실패 안내를 반환: {text.strip()[:150]}")
+    if is_operator_note_text(text):
+        raise GenerationError(f"운영자용 메타 코멘트 포함(구독자용 아님): {text.strip()[:150]}")
+    n_ph = count_placeholders(text)
+    if n_ph >= _PLACEHOLDER_LIMIT:
+        raise GenerationError(f"데이터 결손 과다(자리표시자 {n_ph}개) — 발행 보류")
     if require_markers:
         hit = sum(1 for m in require_markers if m in text)
         if hit < min_markers:
