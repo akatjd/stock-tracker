@@ -15,24 +15,11 @@ finviz 스타일 섹터 트리맵(히트맵) 생성 — 브리핑 카드용 HTML
 
 import html as _html
 
-# yfinance 캐시를 프로세스별로 격리 — 백엔드/다른 브리핑과 공유 캐시 잠금 경합 방지.
-# /tmp 는 macOS 주기 정리로 DB가 깨지므로(2026-08-02 'no such table: _cookieschema')
-# ~/Library/Caches 하위를 쓰고, 하루 지난 PID 캐시는 정리한다.
+# yfinance 캐시 초기화는 공용 모듈에 위임 — 프로세스당 1회만 수행된다.
+# (두 모듈이 각자 rmtree 하다 서로의 DB를 날려 전 종목 조회 실패한 사고 방지)
 try:
-    import os as _os, time as _time, shutil as _shutil, yfinance as _yf
-    from pathlib import Path as _Path
-    _base = _Path.home() / "Library/Caches/stock-tracker"
-    _base.mkdir(parents=True, exist_ok=True)
-    for _d in _base.glob("yf-pid-*"):          # 종료된 프로세스의 오래된 캐시 청소
-        try:
-            if _time.time() - _d.stat().st_mtime > 86400:
-                _shutil.rmtree(_d, ignore_errors=True)
-        except Exception:
-            pass
-    _yfc = _base / f"yf-pid-{_os.getpid()}"
-    _shutil.rmtree(_yfc, ignore_errors=True)
-    _yfc.mkdir(parents=True, exist_ok=True)
-    _yf.set_tz_cache_location(str(_yfc))
+    from yf_cache import init_once as _yf_init_once
+    _yf_init_once()
 except Exception:
     pass
 
@@ -297,25 +284,59 @@ _US_STOCKS = [
 
 
 def _fetch_us() -> list[dict]:
-    import yfinance as yf
-    symbols = [s[0] for s in _US_STOCKS]
-    data = yf.download(symbols, period="2d", interval="1d",
-                       progress=False, auto_adjust=True)
-    close = data["Close"] if "Close" in data.columns else None
+    """미국 종목 등락률 조회.
 
-    rows = []
-    for sym, sector, industry, weight in _US_STOCKS:
-        chg = 0.0
+    2026-08-05: 캐시 손상으로 85개 전부 조회 실패했는데도 등락률이 조용히 0.0 으로
+    채워져 '전 종목 0%' 히트맵이 발행됐다. → 청크 분할·재시도로 복원력을 높이고,
+    그래도 대부분 실패하면 예외를 던져 카드 자체를 생략시킨다(잘못된 그림보다 없는 게 낫다)."""
+    import time
+    import yfinance as yf
+
+    symbols = [s[0] for s in _US_STOCKS]
+
+    def _download(syms: list[str]) -> dict:
+        """{심볼: 등락률} — 실패분은 아예 키를 넣지 않는다."""
+        out: dict[str, float] = {}
         try:
-            if close is not None and hasattr(close, "columns") and sym in close.columns:
-                col = close[sym].dropna()
-                if len(col) >= 2 and float(col.iloc[-2]) != 0:
-                    chg = round((float(col.iloc[-1]) / float(col.iloc[-2]) - 1) * 100, 2)
+            # period="2d" 는 휴장·날짜전환 시 유효봉이 1개뿐이라 계산 불가 → 넉넉히 받는다
+            data = yf.download(syms, period="7d", interval="1d",
+                               progress=False, auto_adjust=True)
         except Exception:
-            chg = 0.0
-        rows.append({"label": sym, "value": float(weight), "change": chg,
-                     "sector": sector, "industry": industry})
-    return rows
+            return out
+        if data is None or data.empty or "Close" not in data.columns:
+            return out
+        close = data["Close"]
+        for s in syms:
+            try:
+                col = (close[s] if hasattr(close, "columns") else close).dropna()
+                if len(col) >= 2 and float(col.iloc[-2]) != 0:
+                    out[s] = round((float(col.iloc[-1]) / float(col.iloc[-2]) - 1) * 100, 2)
+            except Exception:
+                continue
+        return out
+
+    changes: dict[str, float] = {}
+    for i in range(0, len(symbols), 25):        # 청크 분할 — 캐시 잠금·스로틀 완화
+        changes.update(_download(symbols[i:i + 25]))
+        time.sleep(0.3)
+
+    missing = [s for s in symbols if s not in changes]
+    if missing:                                  # 누락분 1회 재시도
+        time.sleep(2)
+        for i in range(0, len(missing), 10):
+            changes.update(_download(missing[i:i + 10]))
+            time.sleep(0.3)
+
+    got = len(changes)
+    if got < len(symbols) * 0.5:
+        # 절반도 못 받았으면 그리지 않는다 — 0% 로 채운 가짜 히트맵 방지
+        raise RuntimeError(f"미국 히트맵 데이터 부족: {got}/{len(symbols)}개만 조회됨")
+    if got < len(symbols):
+        print(f"  ⚠️ 미국 히트맵 일부 누락: {len(symbols) - got}개 제외하고 렌더", flush=True)
+
+    return [{"label": sym, "value": float(weight), "change": changes[sym],
+             "sector": sector, "industry": industry}
+            for sym, sector, industry, weight in _US_STOCKS if sym in changes]
 
 
 _CRYPTO_EXCLUDE = {
