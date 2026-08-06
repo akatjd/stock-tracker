@@ -504,14 +504,18 @@ def _merge_cards(card_paths: list[Path], out_path: Path, gap: int = 12) -> Path 
     try:
         from PIL import Image
         imgs = [Image.open(p) for p in card_paths]
-        w = max(im.width for im in imgs)
-        total_h = sum(im.height for im in imgs) + gap * (len(imgs) - 1)
-        combined = Image.new("RGB", (w, total_h), (13, 27, 42))  # 배경색 = 카드 배경
-        y = 0
-        for im in imgs:
-            combined.paste(im, (0, y))
-            y += im.height + gap
-        combined.save(out_path)
+        try:
+            w = max(im.width for im in imgs)
+            total_h = sum(im.height for im in imgs) + gap * (len(imgs) - 1)
+            combined = Image.new("RGB", (w, total_h), (13, 27, 42))  # 배경색 = 카드 배경
+            y = 0
+            for im in imgs:
+                combined.paste(im, (0, y))
+                y += im.height + gap
+            combined.save(out_path)
+        finally:
+            for im in imgs:
+                im.close()
         return out_path
     except Exception as e:
         print(f"  ⚠️ 카드 합치기 실패: {e}", flush=True)

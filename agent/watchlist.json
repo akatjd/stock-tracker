@@ -4,25 +4,55 @@
     "market": "KOSPI",
     "name": "삼성전자",
     "rsi_low": 35,
-    "rsi_high": 75
+    "rsi_high": 75,
+    "change_pct_alert": 4.0
+  },
+  {
+    "symbol": "000660",
+    "market": "KOSPI",
+    "name": "SK하이닉스",
+    "rsi_low": 35,
+    "rsi_high": 78,
+    "change_pct_alert": 5.0
   },
   {
     "symbol": "035720",
     "market": "KOSPI",
     "name": "카카오",
-    "rsi_low": 32
+    "rsi_low": 32,
+    "change_pct_alert": 5.0
   },
   {
     "symbol": "AAPL",
     "market": "NASDAQ",
     "name": "Apple",
     "rsi_low": 35,
-    "rsi_high": 75
+    "rsi_high": 75,
+    "change_pct_alert": 4.0
   },
   {
     "symbol": "NVDA",
     "market": "NASDAQ",
     "name": "NVIDIA",
-    "rsi_high": 80
+    "rsi_high": 80,
+    "change_pct_alert": 5.0
+  },
+  {
+    "symbol": "TSLA",
+    "market": "NASDAQ",
+    "name": "Tesla",
+    "change_pct_alert": 6.0
+  },
+  {
+    "symbol": "BTC-USD",
+    "market": "NASDAQ",
+    "name": "비트코인",
+    "change_pct_alert": 4.0
+  },
+  {
+    "symbol": "ETH-USD",
+    "market": "NASDAQ",
+    "name": "이더리움",
+    "change_pct_alert": 5.0
   }
 ]

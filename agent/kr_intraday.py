@@ -71,14 +71,12 @@ def _load_channels() -> list[str]:
     return [c.strip() for c in raw.split(",") if c.strip()]
 
 
-def fetch_index(symbol: str, market: str) -> dict | None:
+def fetch_indices() -> dict:
     try:
-        r = requests.get(f"{BASE_URL}/stock/detail/{symbol}",
-                         params={"market": market, "period": "1mo", "interval": "1d"}, timeout=20)
-        d = r.json()
-        return None if "error" in d else d
+        r = requests.get(f"{BASE_URL}/market/indices", timeout=20)
+        return r.json()
     except Exception:
-        return None
+        return {}
 
 
 def fetch_movers() -> tuple[str | None, list[dict]]:
@@ -186,14 +184,14 @@ async def run(session: str, send: bool = True) -> int:
         return 0
 
     # 지수
+    idx_data = fetch_indices()
     idx_parts = []
-    for sym, mkt, name in (("^KS11", "KOSPI", "KOSPI"), ("^KQ11", "KOSDAQ", "KOSDAQ")):
-        d = fetch_index(sym, mkt)
-        if d and d.get("change_percent") is not None:
-            c = d["change_percent"]
-            v = d.get("current_price")
-            vs = f"{v:,.2f} " if v else ""
-            idx_parts.append(f"{name} {vs}{'▲' if c >= 0 else '▼'}{abs(c):.2f}%")
+    for name in ("KOSPI", "KOSDAQ"):
+        d = idx_data.get(name)
+        if d and "error" not in d:
+            c = d["change_pct"]
+            v = d["close"]
+            idx_parts.append(f"{name} {v:,.2f} {'▲' if c >= 0 else '▼'}{abs(c):.2f}%")
     idx_line = "  ·  ".join(idx_parts) if idx_parts else "지수 조회 실패"
 
     print("📡 채널 메시지 수집 중...", flush=True)

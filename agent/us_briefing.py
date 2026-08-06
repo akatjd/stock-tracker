@@ -467,7 +467,10 @@ async def main():
 
     send_imgs = [png_paths[-1]] if len(png_paths) > 1 else png_paths
     for png in send_imgs:
-        send_telegram_photo(png, f"📊 미국 증시 브리핑 — {date_str}", token, chat_id)
+        try:
+            send_telegram_photo(png, f"📊 미국 증시 브리핑 — {date_str}", token, chat_id)
+        except Exception as e:
+            print(f"  ⚠️ 이미지 전송 실패 (텍스트 전송은 계속): {e}", file=sys.stderr, flush=True)
 
     print("📤 텔레그램 전송 중...", flush=True)
     tg_text = _strip_urls(blog_text)
