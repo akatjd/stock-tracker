@@ -2,45 +2,45 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>Label</key>
-    <string>com.stock.dailyreport</string>
-
-    <key>ProgramArguments</key>
-    <array>
-        <string>/Users/kms/Documents/claude/stock-tracker/agent/.venv/bin/python</string>
-        <string>-u</string>
-        <string>/Users/kms/Documents/claude/stock-tracker/agent/daily_report.py</string>
-    </array>
-
-    <key>WorkingDirectory</key>
-    <string>/Users/kms/Documents/claude/stock-tracker/agent</string>
-
-    <!-- 매일 오전 6시 (API 소요 시간 1시간 여유) -->
-    <key>StartCalendarInterval</key>
-    <dict>
-        <key>Hour</key>
-        <integer>6</integer>
-        <key>Minute</key>
-        <integer>0</integer>
-    </dict>
-
-    <!-- 실패해도 재시작 안 함 (다음날 자동 재실행) -->
-    <key>RunAtLoad</key>
-    <false/>
-
-    <!-- 로그 -->
-    <key>StandardOutPath</key>
-    <string>/tmp/stock-dailyreport.log</string>
-    <key>StandardErrorPath</key>
-    <string>/tmp/stock-dailyreport.err</string>
-
-    <!-- PATH 등 환경변수 -->
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>PATH</key>
-        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
-        <key>HOME</key>
-        <string>/Users/kms</string>
-    </dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/kms</string>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+	</dict>
+	<key>HardResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>8192</integer>
+	</dict>
+	<key>Label</key>
+	<string>com.stock.dailyreport</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/kms/Documents/claude/stock-tracker/agent/.venv/bin/python</string>
+		<string>-u</string>
+		<string>/Users/kms/Documents/claude/stock-tracker/agent/daily_report.py</string>
+	</array>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>8192</integer>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>/tmp/stock-dailyreport.err</string>
+	<key>StandardOutPath</key>
+	<string>/tmp/stock-dailyreport.log</string>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>6</integer>
+		<key>Minute</key>
+		<integer>0</integer>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>/Users/kms/Documents/claude/stock-tracker/agent</string>
 </dict>
 </plist>

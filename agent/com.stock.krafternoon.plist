@@ -2,44 +2,47 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>Label</key>
-    <string>com.stock.krafternoon</string>
-
-    <key>ProgramArguments</key>
-    <array>
-        <string>/Users/kms/Documents/claude/stock-tracker/agent/.venv/bin/python</string>
-        <string>-u</string>
-        <string>/Users/kms/Documents/claude/stock-tracker/agent/kr_intraday.py</string>
-        <string>--session</string>
-        <string>afternoon</string>
-    </array>
-
-    <key>WorkingDirectory</key>
-    <string>/Users/kms/Documents/claude/stock-tracker/agent</string>
-
-    <!-- 매일 16:00 KST 오후장 마감 이슈 정리 (주말은 스크립트에서 스킵) -->
-    <key>StartCalendarInterval</key>
-    <dict>
-        <key>Hour</key>
-        <integer>16</integer>
-        <key>Minute</key>
-        <integer>0</integer>
-    </dict>
-
-    <key>RunAtLoad</key>
-    <false/>
-
-    <key>StandardOutPath</key>
-    <string>/tmp/stock-krafternoon.log</string>
-    <key>StandardErrorPath</key>
-    <string>/tmp/stock-krafternoon.err</string>
-
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>PATH</key>
-        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
-        <key>HOME</key>
-        <string>/Users/kms</string>
-    </dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/kms</string>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+	</dict>
+	<key>HardResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>8192</integer>
+	</dict>
+	<key>Label</key>
+	<string>com.stock.krafternoon</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/kms/Documents/claude/stock-tracker/agent/.venv/bin/python</string>
+		<string>-u</string>
+		<string>/Users/kms/Documents/claude/stock-tracker/agent/kr_intraday.py</string>
+		<string>--session</string>
+		<string>afternoon</string>
+	</array>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>8192</integer>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>/tmp/stock-krafternoon.err</string>
+	<key>StandardOutPath</key>
+	<string>/tmp/stock-krafternoon.log</string>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>16</integer>
+		<key>Minute</key>
+		<integer>0</integer>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>/Users/kms/Documents/claude/stock-tracker/agent</string>
 </dict>
 </plist>

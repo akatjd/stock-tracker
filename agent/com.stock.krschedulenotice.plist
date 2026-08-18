@@ -2,42 +2,45 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>Label</key>
-    <string>com.stock.krschedulenotice</string>
-
-    <key>ProgramArguments</key>
-    <array>
-        <string>/Users/kms/Documents/claude/stock-tracker/agent/.venv/bin/python</string>
-        <string>-u</string>
-        <string>/Users/kms/Documents/claude/stock-tracker/agent/kr_schedule_notice.py</string>
-    </array>
-
-    <key>WorkingDirectory</key>
-    <string>/Users/kms/Documents/claude/stock-tracker/agent</string>
-
-    <!-- 매일 06:00 KST 국내증시 브리핑 발송 여부 사전 노티 (개인 브리핑 봇) -->
-    <key>StartCalendarInterval</key>
-    <dict>
-        <key>Hour</key>
-        <integer>6</integer>
-        <key>Minute</key>
-        <integer>0</integer>
-    </dict>
-
-    <key>RunAtLoad</key>
-    <false/>
-
-    <key>StandardOutPath</key>
-    <string>/tmp/stock-krschedulenotice.log</string>
-    <key>StandardErrorPath</key>
-    <string>/tmp/stock-krschedulenotice.err</string>
-
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>PATH</key>
-        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
-        <key>HOME</key>
-        <string>/Users/kms</string>
-    </dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/kms</string>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+	</dict>
+	<key>HardResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>8192</integer>
+	</dict>
+	<key>Label</key>
+	<string>com.stock.krschedulenotice</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/kms/Documents/claude/stock-tracker/agent/.venv/bin/python</string>
+		<string>-u</string>
+		<string>/Users/kms/Documents/claude/stock-tracker/agent/kr_schedule_notice.py</string>
+	</array>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>8192</integer>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>/tmp/stock-krschedulenotice.err</string>
+	<key>StandardOutPath</key>
+	<string>/tmp/stock-krschedulenotice.log</string>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>6</integer>
+		<key>Minute</key>
+		<integer>0</integer>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>/Users/kms/Documents/claude/stock-tracker/agent</string>
 </dict>
 </plist>

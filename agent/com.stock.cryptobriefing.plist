@@ -2,42 +2,45 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>Label</key>
-    <string>com.stock.cryptobriefing</string>
-
-    <key>ProgramArguments</key>
-    <array>
-        <string>/Users/kms/Documents/claude/stock-tracker/agent/.venv/bin/python</string>
-        <string>-u</string>
-        <string>/Users/kms/Documents/claude/stock-tracker/agent/crypto_briefing.py</string>
-    </array>
-
-    <key>WorkingDirectory</key>
-    <string>/Users/kms/Documents/claude/stock-tracker/agent</string>
-
-    <!-- 매일 09:00 KST (미국 장 브리핑 07:00 이후 2시간) -->
-    <key>StartCalendarInterval</key>
-    <dict>
-        <key>Hour</key>
-        <integer>9</integer>
-        <key>Minute</key>
-        <integer>0</integer>
-    </dict>
-
-    <key>RunAtLoad</key>
-    <false/>
-
-    <key>StandardOutPath</key>
-    <string>/tmp/stock-cryptobriefing.log</string>
-    <key>StandardErrorPath</key>
-    <string>/tmp/stock-cryptobriefing.err</string>
-
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>PATH</key>
-        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
-        <key>HOME</key>
-        <string>/Users/kms</string>
-    </dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/kms</string>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+	</dict>
+	<key>HardResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>8192</integer>
+	</dict>
+	<key>Label</key>
+	<string>com.stock.cryptobriefing</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/kms/Documents/claude/stock-tracker/agent/.venv/bin/python</string>
+		<string>-u</string>
+		<string>/Users/kms/Documents/claude/stock-tracker/agent/crypto_briefing.py</string>
+	</array>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>8192</integer>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>/tmp/stock-cryptobriefing.err</string>
+	<key>StandardOutPath</key>
+	<string>/tmp/stock-cryptobriefing.log</string>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>6</integer>
+		<key>Minute</key>
+		<integer>30</integer>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>/Users/kms/Documents/claude/stock-tracker/agent</string>
 </dict>
 </plist>

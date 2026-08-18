@@ -151,7 +151,12 @@ _OPERATOR_NOTE_PAT = re.compile(
 )
 
 # 데이터가 광범위하게 빠진 상태 — 자리표시자가 여러 번 등장하면 발행하지 않는다.
-_PLACEHOLDER_PAT = re.compile(r"집계 불가|조회 불가|확인 불가|데이터 없음|수집 실패", re.I)
+_PLACEHOLDER_PAT = re.compile(
+    r"집계 불가|조회 불가|확인 불가|데이터 없음|수집 실패"
+    r"|미집계|채널 기준\)"            # 2026-08-18: 시세 실패 시 모델이 쓰던 표현
+    r"|시세 조회 일시 실패",
+    re.I,
+)
 _PLACEHOLDER_LIMIT = 3
 
 
