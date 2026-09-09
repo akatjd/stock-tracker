@@ -1232,20 +1232,27 @@ class StockDataService:
             #   브리핑 특징주가 통째로 'RSI 미집계'로 나갔다. 짧은 백오프로 재시도한다.
             import time as _time
             df = None
+            raised = False          # 예외 = 일시 장애 / 빈 결과 = 없는 종목
             for _attempt in range(3):
                 try:
                     _df = fdr.DataReader(symbol, start_date, end_date)
                     if _df is not None and not _df.empty:
                         df = _df
                         break
+                    raised = False   # 정상 응답인데 데이터가 없음 → 상장폐지·잘못된 코드
                 except Exception as _e:
+                    raised = True
                     logger.warning(f"fdr 조회 실패({symbol}, {_attempt + 1}/3): {_e}")
                 if _attempt < 2:
                     _time.sleep(1.5 * (_attempt + 1))
             if df is None:
-                # '일시 조회 실패'와 '없는 종목'을 구분 — 호출부가 재시도 여부를 판단할 수 있게
-                # (이 문구는 에이전트의 nodata 판정에 걸리지 않아 재시도가 이어진다)
-                return {"error": "시세 조회 일시 실패 — 데이터 소스가 응답하지 않습니다."}
+                # 2026-09-09: 둘을 같은 문구로 묶었더니 존재하지 않는 코드에도 9번 재시도가
+                #   돌고 결국 자리표시자가 쌓여 브리핑 전체가 발행 보류됐다. 반드시 구분한다.
+                if raised:
+                    # 일시 장애 — 호출부(에이전트)가 재시도하도록 nodata 판정에 걸리지 않는 문구
+                    return {"error": "시세 조회 일시 실패 — 데이터 소스가 응답하지 않습니다."}
+                # 없는 종목 — 재시도 무의미, 호출부는 건너뛰게 한다
+                return {"error": "가격 데이터를 찾을 수 없습니다."}
 
             # 주봉/월봉으로 리샘플링
             if interval == '1wk':

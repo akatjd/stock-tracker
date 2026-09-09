@@ -413,94 +413,25 @@ async def top_kr_change(
     국내 시총 상위 N개 종목의 당일 등락률 배치 조회.
     alert_monitor 에서 장중 급등락 감시용으로 사용.
     """
-    import yfinance as yf
+    from datetime import datetime as _dt
 
     loop = asyncio.get_event_loop()
 
     def _fetch():
-        import FinanceDataReader as fdr
-        # fdr에서 직접 시총+Market 컬럼 포함한 전체 목록 가져오기
-        try:
-            kospi_df = fdr.StockListing('KOSPI')
-            kosdaq_df = fdr.StockListing('KOSDAQ')
-        except Exception as e:
-            logger.error(f"fdr listing 실패: {e}")
-            return []
-
-        rows = []
-        for _, r in kospi_df.iterrows():
-            code = str(r.get("Code", "")).zfill(6)
-            if not code or code == "000000":
-                continue
-            rows.append({"code": code, "name": r.get("Name", code),
-                         "market": "KOSPI", "suffix": ".KS",
-                         "market_cap": r.get("Marcap") or 0})
-        for _, r in kosdaq_df.iterrows():
-            code = str(r.get("Code", "")).zfill(6)
-            if not code or code == "000000":
-                continue
-            rows.append({"code": code, "name": r.get("Name", code),
-                         "market": "KOSDAQ", "suffix": ".KQ",
-                         "market_cap": r.get("Marcap") or 0})
-
-        rows.sort(key=lambda x: x["market_cap"], reverse=True)
-        top = rows[:limit]
-
-        symbols = [item["code"] + item["suffix"] for item in top]
-        try:
-            # RSI 대시보드 등 다른 무거운 야후 배치와 직렬화 (동시 폭주 방지)
-            with _YF_BATCH_LOCK:
-                data = yf.download(
-                    symbols,
-                    period="7d",   # 넉넉히 받아 마지막 2개 유효 종가로 계산 (2d는 날짜전환·지연 시 종목 대량 탈락)
-                    interval="1d",
-                    progress=False,
-                    auto_adjust=True,
-                )
-        except Exception as e:
-            logger.error(f"yf.download 실패: {e}")
+        # 2026-09-09: KRX 공개 API 차단으로 fdr 상장목록 + yfinance 배치 경로가 깨졌다.
+        #   네이버 시총 페이지가 등락률까지 함께 주므로 그대로 사용한다(훨씬 빠르고 안정적).
+        rows = _kr_listing(limit)
+        if not rows:
             return None, []
-
-        if data.empty:
-            return None, []
-
-        # 최신 봉 기준일 (장 시작 전·주말이면 직전 거래일이 됨)
-        try:
-            as_of = data.index[-1].date().isoformat()
-        except Exception:
-            as_of = None
-
-        close_df = data["Close"] if "Close" in data.columns else None
-        if close_df is None:
-            return as_of, []
-
         results = []
-        for item, sym in zip(top, symbols):
-            try:
-                if hasattr(close_df, "columns"):
-                    col = close_df[sym] if sym in close_df.columns else None
-                else:
-                    col = close_df  # 단일 종목 시 Series
-                if col is None or len(col.dropna()) < 2:
-                    continue
-                col = col.dropna()
-                prev = float(col.iloc[-2])
-                curr = float(col.iloc[-1])
-                if prev == 0:
-                    continue
-                change_pct = round((curr / prev - 1) * 100, 2)
-                if change_threshold > 0 and abs(change_pct) < change_threshold:
-                    continue
-                results.append({
-                    "symbol": item["code"],
-                    "name": item["name"],
-                    "market": item["market"],
-                    "price": round(curr, 0),
-                    "change_pct": change_pct,
-                })
-            except Exception:
+        for r in rows:
+            if change_threshold > 0 and abs(r["change_pct"]) < change_threshold:
                 continue
-        return as_of, results
+            results.append({
+                "symbol": r["code"], "name": r["name"], "market": r["market"],
+                "price": round(r["price"], 0), "change_pct": round(r["change_pct"], 2),
+            })
+        return _dt.now().strftime("%Y-%m-%d"), results
 
     with ThreadPoolExecutor() as executor:
         as_of, results = await loop.run_in_executor(executor, _fetch)
@@ -724,22 +655,75 @@ def _rsi_batch(entries: list[tuple[str, str, str]], period: str = "6mo") -> list
     return out
 
 
-def _kr_top_entries(limit: int = 100) -> list[tuple[str, str, str]]:
-    import FinanceDataReader as fdr
-    rows = []
-    for listing, market, suffix in (("KOSPI", "KOSPI", ".KS"), ("KOSDAQ", "KOSDAQ", ".KQ")):
+# ── 국내 상장목록 (네이버 시가총액 페이지) ────────────────────────────────────
+# 2026-09-09: KRX 가 공개 데이터 API 를 막으면서 FinanceDataReader.StockListing 이
+#   404, pykrx 도 KRX 계정을 요구하게 됐다. 시총 상위 목록은 네이버 시세 페이지로 대체한다.
+#   (코드·종목명·현재가·등락률·시가총액을 한 번에 주고 이미 시총순으로 정렬돼 있다)
+_NAVER_SUM_URL = "https://finance.naver.com/sise/sise_market_sum.naver"
+_KR_LISTING_CACHE: dict = {"ts": 0.0, "rows": []}
+
+
+def _naver_market_sum(sosok: int, pages: int = 2) -> list[dict]:
+    """sosok 0=KOSPI, 1=KOSDAQ. [{code,name,market,price,change_pct,marcap}] (시총 내림차순)."""
+    import re
+    import requests
+    from bs4 import BeautifulSoup
+
+    market = "KOSPI" if sosok == 0 else "KOSDAQ"
+    out: list[dict] = []
+    for page in range(1, pages + 1):
         try:
-            df = fdr.StockListing(listing)
+            r = requests.get(_NAVER_SUM_URL, params={"sosok": sosok, "page": page},
+                             headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+            r.encoding = "euc-kr"
+            soup = BeautifulSoup(r.text, "lxml")
         except Exception as e:
-            logger.error(f"fdr {listing} 실패: {e}")
-            continue
-        for _, r in df.iterrows():
-            code = str(r.get("Code", "")).zfill(6)
-            if not code or code == "000000":
+            logger.error(f"네이버 시총 조회 실패({market} p{page}): {e}")
+            break
+        for tr in soup.select("table.type_2 tr"):
+            a = tr.select_one("a[href*='code=']")
+            if not a:
                 continue
-            rows.append((r.get("Marcap") or 0, code + suffix, r.get("Name", code), market))
-    rows.sort(key=lambda x: x[0], reverse=True)
-    return [(sym, name, market) for _, sym, name, market in rows[:limit]]
+            m = re.search(r"code=(\d{6})", a.get("href", ""))
+            if not m:
+                continue
+            tds = [td.get_text(strip=True).replace(",", "") for td in tr.select("td")]
+            if len(tds) < 7:
+                continue
+            try:
+                price = float(tds[2])
+                chg = float(tds[4].replace("%", "").replace("+", ""))
+                marcap = float(tds[6]) * 1e8        # 억원 → 원
+            except (ValueError, IndexError):
+                continue
+            out.append({"code": m.group(1), "name": a.get_text(strip=True),
+                        "market": market, "price": price,
+                        "change_pct": chg, "marcap": marcap})
+    return out
+
+
+def _kr_listing(limit: int = 100, ttl: int = 600) -> list[dict]:
+    """KOSPI+KOSDAQ 시총 상위 통합 목록 (10분 캐시)."""
+    import time as _time
+    now = _time.time()
+    if _KR_LISTING_CACHE["rows"] and now - _KR_LISTING_CACHE["ts"] < ttl:
+        return _KR_LISTING_CACHE["rows"][:limit]
+
+    pages = max(2, (limit // 50) + 1)
+    rows = _naver_market_sum(0, pages) + _naver_market_sum(1, pages)
+    rows.sort(key=lambda x: x["marcap"], reverse=True)
+    if rows:
+        _KR_LISTING_CACHE.update({"ts": now, "rows": rows})
+    return rows[:limit]
+
+
+def _kr_top_entries(limit: int = 100) -> list[tuple[str, str, str]]:
+    """(yf심볼, 종목명, 시장) — RSI 대시보드용."""
+    out = []
+    for r in _kr_listing(limit):
+        suffix = ".KS" if r["market"] == "KOSPI" else ".KQ"
+        out.append((r["code"] + suffix, r["name"], r["market"]))
+    return out
 
 
 @app.get("/api/v1/rsi/dashboard")
@@ -845,39 +829,28 @@ async def heatmap_kr(
     loop = asyncio.get_event_loop()
 
     def _fetch():
-        import FinanceDataReader as fdr
-        try:
-            krx = fdr.StockListing("KRX")
-            desc = fdr.StockListing("KRX-DESC")
-        except Exception as e:
-            logger.error(f"fdr 히트맵 listing 실패: {e}")
+        # 2026-09-09: KRX 공개 API 차단으로 fdr StockListing(KRX/KRX-DESC) 이 404.
+        #   시총·등락률은 네이버 시세, 섹터는 네이버 WISEfn 업종으로 대체한다.
+        listing = _kr_listing(limit)
+        if not listing:
+            logger.error("히트맵: 국내 상장목록 조회 실패")
             return []
 
-        # Code → Industry 매핑 (Sector 가 비어도 Industry 는 대부분 존재)
-        industry_map = {}
-        for _, r in desc.iterrows():
-            code = str(r.get("Code", "")).zfill(6)
-            ind = r.get("Industry")
-            if isinstance(ind, str) and ind.strip():
-                industry_map[code] = ind.strip()
+        def _one(item: dict) -> dict:
+            try:
+                sector_raw = stock_service.get_wisefn_sector(item["code"]) or ""
+            except Exception:
+                sector_raw = ""
+            return {
+                "label": item["name"],
+                "value": float(item["marcap"]),
+                "change": round(item["change_pct"], 2),
+                "sector": _classify_kr_sector(sector_raw),
+            }
 
         rows = []
-        for _, r in krx.iterrows():
-            code = str(r.get("Code", "")).zfill(6)
-            cap = r.get("Marcap") or 0
-            name = r.get("Name", code)
-            if not cap or not isinstance(name, str):
-                continue
-            try:
-                chg = float(r.get("ChagesRatio"))
-            except (TypeError, ValueError):
-                chg = 0.0
-            rows.append({
-                "label": name,
-                "value": float(cap),
-                "change": round(chg, 2),
-                "sector": _classify_kr_sector(industry_map.get(code, "")),
-            })
+        with ThreadPoolExecutor(max_workers=8) as ex:   # 업종 조회는 종목당 1회 → 병렬
+            rows = list(ex.map(_one, listing))
 
         rows.sort(key=lambda x: x["value"], reverse=True)
         return rows[:limit]
