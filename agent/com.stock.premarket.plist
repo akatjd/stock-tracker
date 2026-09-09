@@ -30,9 +30,9 @@
 		<integer>8192</integer>
 	</dict>
 	<key>StandardErrorPath</key>
-	<string>/tmp/stock-premarket.err</string>
+	<string>/Users/kms/Library/Logs/stock-tracker/stock-premarket.err</string>
 	<key>StandardOutPath</key>
-	<string>/tmp/stock-premarket.log</string>
+	<string>/Users/kms/Library/Logs/stock-tracker/stock-premarket.log</string>
 	<key>StartCalendarInterval</key>
 	<dict>
 		<key>Hour</key>

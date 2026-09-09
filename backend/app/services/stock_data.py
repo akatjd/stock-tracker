@@ -6,6 +6,7 @@ import math
 import logging
 import requests
 import re
+import time
 from bs4 import BeautifulSoup
 from typing import List, Dict, Optional
 from datetime import datetime, timedelta
@@ -833,9 +834,19 @@ class StockDataService:
             else:
                 start_date = end_date - timedelta(days=100)
 
-            df = fdr.DataReader(code, start_date, end_date)
-
-            if df.empty:
+            # 스캔은 종목 수가 많아 일시 실패가 잦다 — 짧게 1회 재시도 (상세조회와 동일 정책)
+            df = None
+            for _try in range(2):
+                try:
+                    _d = fdr.DataReader(code, start_date, end_date)
+                    if _d is not None and not _d.empty:
+                        df = _d
+                        break
+                except Exception:
+                    pass
+                if _try == 0:
+                    time.sleep(0.8)
+            if df is None:
                 return None
 
             # 주봉/월봉 리샘플링

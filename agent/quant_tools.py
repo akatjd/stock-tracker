@@ -129,7 +129,7 @@ async def search_stock(args):
         r = requests.get(
             f"{BASE_URL}/stock/search",
             params={"query": args["query"], "limit": 10},
-            timeout=10,
+            timeout=30,   # 백엔드 콜드 캐시(국내 전종목 로딩) 시 10초로는 부족
         )
         results = r.json().get("results", [])
         if not results:

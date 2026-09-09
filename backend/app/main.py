@@ -79,6 +79,21 @@ except Exception as _e:
     logger.warning(f"yfinance 캐시 초기화 실패(무시): {_e}")
 
 
+@app.on_event("startup")
+async def _warm_caches():
+    """기동 직후 첫 요청이 국내 전종목 로딩(수 초)에 걸려 타임아웃되는 것을 막는다.
+    백그라운드로 예열하므로 서버 기동 자체는 지연되지 않는다."""
+    async def _run():
+        loop = asyncio.get_event_loop()
+        try:
+            await loop.run_in_executor(None, stock_service.get_kr_symbols)
+            await loop.run_in_executor(None, _kr_listing, 100)
+            logger.info("캐시 예열 완료 (국내 종목목록)")
+        except Exception as e:
+            logger.warning(f"캐시 예열 실패(무시): {e}")
+    asyncio.create_task(_run())
+
+
 @app.get("/")
 async def root():
     """루트 엔드포인트"""

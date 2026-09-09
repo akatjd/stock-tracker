@@ -30,9 +30,9 @@
 		<integer>8192</integer>
 	</dict>
 	<key>StandardErrorPath</key>
-	<string>/tmp/stock-alertmonitor.err</string>
+	<string>/Users/kms/Library/Logs/stock-tracker/stock-alertmonitor.err</string>
 	<key>StandardOutPath</key>
-	<string>/tmp/stock-alertmonitor.log</string>
+	<string>/Users/kms/Library/Logs/stock-tracker/stock-alertmonitor.log</string>
 	<key>StartInterval</key>
 	<integer>3600</integer>
 	<key>WorkingDirectory</key>

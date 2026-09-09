@@ -30,9 +30,9 @@
 		<integer>8192</integer>
 	</dict>
 	<key>StandardErrorPath</key>
-	<string>/tmp/stock-kospibriefing.err</string>
+	<string>/Users/kms/Library/Logs/stock-tracker/stock-kospibriefing.err</string>
 	<key>StandardOutPath</key>
-	<string>/tmp/stock-kospibriefing.log</string>
+	<string>/Users/kms/Library/Logs/stock-tracker/stock-kospibriefing.log</string>
 	<key>StartCalendarInterval</key>
 	<dict>
 		<key>Hour</key>

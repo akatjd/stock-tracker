@@ -31,9 +31,9 @@
 		<integer>8192</integer>
 	</dict>
 	<key>StandardErrorPath</key>
-	<string>/tmp/stock-krsurge.err</string>
+	<string>/Users/kms/Library/Logs/stock-tracker/stock-krsurge.err</string>
 	<key>StandardOutPath</key>
-	<string>/tmp/stock-krsurge.log</string>
+	<string>/Users/kms/Library/Logs/stock-tracker/stock-krsurge.log</string>
 	<key>StartCalendarInterval</key>
 	<array>
 		<dict>

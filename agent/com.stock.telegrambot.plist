@@ -32,9 +32,9 @@
 		<integer>8192</integer>
 	</dict>
 	<key>StandardErrorPath</key>
-	<string>/tmp/stock-telegrambot.err</string>
+	<string>/Users/kms/Library/Logs/stock-tracker/stock-telegrambot.err</string>
 	<key>StandardOutPath</key>
-	<string>/tmp/stock-telegrambot.log</string>
+	<string>/Users/kms/Library/Logs/stock-tracker/stock-telegrambot.log</string>
 	<key>WorkingDirectory</key>
 	<string>/Users/kms/Documents/claude/stock-tracker/agent</string>
 </dict>

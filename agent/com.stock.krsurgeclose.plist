@@ -32,9 +32,9 @@
 		<integer>8192</integer>
 	</dict>
 	<key>StandardErrorPath</key>
-	<string>/tmp/stock-krsurgeclose.err</string>
+	<string>/Users/kms/Library/Logs/stock-tracker/stock-krsurgeclose.err</string>
 	<key>StandardOutPath</key>
-	<string>/tmp/stock-krsurgeclose.log</string>
+	<string>/Users/kms/Library/Logs/stock-tracker/stock-krsurgeclose.log</string>
 	<key>StartCalendarInterval</key>
 	<dict>
 		<key>Hour</key>

@@ -30,9 +30,9 @@
 		<integer>8192</integer>
 	</dict>
 	<key>StandardErrorPath</key>
-	<string>/tmp/stock-macrosnapshot.err</string>
+	<string>/Users/kms/Library/Logs/stock-tracker/stock-macrosnapshot.err</string>
 	<key>StandardOutPath</key>
-	<string>/tmp/stock-macrosnapshot.log</string>
+	<string>/Users/kms/Library/Logs/stock-tracker/stock-macrosnapshot.log</string>
 	<key>StartCalendarInterval</key>
 	<dict>
 		<key>Hour</key>

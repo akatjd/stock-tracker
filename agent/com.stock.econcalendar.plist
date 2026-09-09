@@ -30,9 +30,9 @@
 		<integer>8192</integer>
 	</dict>
 	<key>StandardErrorPath</key>
-	<string>/tmp/stock-econcalendar.err</string>
+	<string>/Users/kms/Library/Logs/stock-tracker/stock-econcalendar.err</string>
 	<key>StandardOutPath</key>
-	<string>/tmp/stock-econcalendar.log</string>
+	<string>/Users/kms/Library/Logs/stock-tracker/stock-econcalendar.log</string>
 	<key>StartCalendarInterval</key>
 	<dict>
 		<key>Hour</key>

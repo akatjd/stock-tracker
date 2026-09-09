@@ -30,9 +30,9 @@
 		<integer>8192</integer>
 	</dict>
 	<key>StandardErrorPath</key>
-	<string>/tmp/stock-cryptobriefing.err</string>
+	<string>/Users/kms/Library/Logs/stock-tracker/stock-cryptobriefing.err</string>
 	<key>StandardOutPath</key>
-	<string>/tmp/stock-cryptobriefing.log</string>
+	<string>/Users/kms/Library/Logs/stock-tracker/stock-cryptobriefing.log</string>
 	<key>StartCalendarInterval</key>
 	<dict>
 		<key>Hour</key>
