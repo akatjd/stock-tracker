@@ -5,6 +5,7 @@ import numpy as np
 import math
 import logging
 import requests
+import re
 from bs4 import BeautifulSoup
 from typing import List, Dict, Optional
 from datetime import datetime, timedelta
@@ -611,6 +612,57 @@ class StockDataService:
         """다우존스 30 심볼 가져오기"""
         return DOW_30_SYMBOLS.copy()
 
+
+    # ── 국내 상장목록 (네이버) ───────────────────────────────────────────────
+    # 2026-09-09: KRX 공개 API 차단으로 fdr.StockListing('KOSPI'/'KOSDAQ') 이 404.
+    #   네이버 시가총액 페이지로 대체한다. (시총 내림차순, 페이지당 50종목)
+    #   ※ 이 소스는 업종(sector)을 주지 않는다 — 필요한 곳은 get_wisefn_sector 로 개별 조회.
+    _NAVER_SUM_URL = "https://finance.naver.com/sise/sise_market_sum.naver"
+
+    def _naver_kr_listing(self, market: str, pages: int = 20) -> List[Dict]:
+        """market: 'KOSPI'|'KOSDAQ' → [{code, name, market_cap}] (시총 내림차순)."""
+        cache_key = f"_naver_listing_{market}"
+        cached = getattr(self, cache_key, None)
+        if cached and cached[0] and datetime.now() - cached[0] < self._cache_duration:
+            return cached[1]
+
+        from bs4 import BeautifulSoup
+        sosok = 0 if market == "KOSPI" else 1
+        out: List[Dict] = []
+        for page in range(1, pages + 1):
+            try:
+                r = requests.get(self._NAVER_SUM_URL, params={"sosok": sosok, "page": page},
+                                 headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+                r.encoding = "euc-kr"
+                soup = BeautifulSoup(r.text, "lxml")
+            except Exception as e:
+                logger.error(f"네이버 {market} 목록 조회 실패(p{page}): {e}")
+                break
+            found = 0
+            for tr in soup.select("table.type_2 tr"):
+                a = tr.select_one("a[href*='code=']")
+                if not a:
+                    continue
+                m = re.search(r"code=(\d{6})", a.get("href", ""))
+                if not m:
+                    continue
+                tds = [td.get_text(strip=True).replace(",", "") for td in tr.select("td")]
+                if len(tds) < 7:
+                    continue
+                try:
+                    marcap = float(tds[6]) * 1e8      # 억원 → 원
+                except ValueError:
+                    continue
+                out.append({"code": m.group(1), "name": a.get_text(strip=True),
+                            "market_cap": marcap, "sector": ""})
+                found += 1
+            if not found:                              # 마지막 페이지 도달
+                break
+        if out:
+            setattr(self, cache_key, (datetime.now(), out))
+        logger.info(f"네이버 {market} 목록 {len(out)}종목 로드")
+        return out
+
     def get_kr_symbols(self) -> Dict[str, str]:
         """한국 전체 주식 심볼 가져오기 (KOSPI + KOSDAQ) - {코드: 종목명}"""
         if self._kr_symbols_cache and self._cache_time:
@@ -618,13 +670,8 @@ class StockDataService:
                 return self._kr_symbols_cache
 
         try:
-            # KOSPI
-            kospi = fdr.StockListing('KOSPI')
-            kospi_dict = dict(zip(kospi['Code'], kospi['Name'])) if 'Code' in kospi.columns else {}
-
-            # KOSDAQ
-            kosdaq = fdr.StockListing('KOSDAQ')
-            kosdaq_dict = dict(zip(kosdaq['Code'], kosdaq['Name'])) if 'Code' in kosdaq.columns else {}
+            kospi_dict = {r["code"]: r["name"] for r in self._naver_kr_listing("KOSPI")}
+            kosdaq_dict = {r["code"]: r["name"] for r in self._naver_kr_listing("KOSDAQ")}
 
             # 합치기
             all_symbols = {**kospi_dict, **kosdaq_dict}
@@ -642,20 +689,11 @@ class StockDataService:
     def get_kospi_symbols_detailed(self) -> List[Dict]:
         """KOSPI 주식 상세 정보 가져오기 - [{code, name, sector, market_cap}, ...]"""
         try:
-            kospi = fdr.StockListing('KOSPI')
-            result = []
-            for _, row in kospi.iterrows():
-                code = row.get('Code', '')
-                name = row.get('Name', '')
-                sector = row.get('Sector', row.get('Industry', ''))
-                market_cap = row.get('Marcap', row.get('MarketCap', None))
-                if code and name:
-                    result.append({
-                        'code': code,
-                        'name': name,
-                        'sector': sector,
-                        'market_cap': market_cap
-                    })
+            result = [
+                {'code': r["code"], 'name': r["name"],
+                  'sector': r.get("sector", ""), 'market_cap': r["market_cap"]}
+                for r in self._naver_kr_listing('KOSPI')
+            ]
             logger.info(f"Loaded {len(result)} KOSPI symbols with details")
             return result
         except Exception as e:
@@ -669,8 +707,7 @@ class StockDataService:
                 return self._kospi_cache
 
         try:
-            kospi = fdr.StockListing('KOSPI')
-            kospi_dict = dict(zip(kospi['Code'], kospi['Name'])) if 'Code' in kospi.columns else {}
+            kospi_dict = {r["code"]: r["name"] for r in self._naver_kr_listing('KOSPI')}
 
             self._kospi_cache = kospi_dict
             self._cache_time = datetime.now()
@@ -685,20 +722,11 @@ class StockDataService:
     def get_kosdaq_symbols_detailed(self) -> List[Dict]:
         """KOSDAQ 주식 상세 정보 가져오기 - [{code, name, sector, market_cap}, ...]"""
         try:
-            kosdaq = fdr.StockListing('KOSDAQ')
-            result = []
-            for _, row in kosdaq.iterrows():
-                code = row.get('Code', '')
-                name = row.get('Name', '')
-                sector = row.get('Sector', row.get('Industry', ''))
-                market_cap = row.get('Marcap', row.get('MarketCap', None))
-                if code and name:
-                    result.append({
-                        'code': code,
-                        'name': name,
-                        'sector': sector,
-                        'market_cap': market_cap
-                    })
+            result = [
+                {'code': r["code"], 'name': r["name"],
+                  'sector': r.get("sector", ""), 'market_cap': r["market_cap"]}
+                for r in self._naver_kr_listing('KOSDAQ')
+            ]
             logger.info(f"Loaded {len(result)} KOSDAQ symbols with details")
             return result
         except Exception as e:
@@ -712,8 +740,7 @@ class StockDataService:
                 return self._kosdaq_cache
 
         try:
-            kosdaq = fdr.StockListing('KOSDAQ')
-            kosdaq_dict = dict(zip(kosdaq['Code'], kosdaq['Name'])) if 'Code' in kosdaq.columns else {}
+            kosdaq_dict = {r["code"]: r["name"] for r in self._naver_kr_listing('KOSDAQ')}
 
             self._kosdaq_cache = kosdaq_dict
             self._cache_time = datetime.now()
